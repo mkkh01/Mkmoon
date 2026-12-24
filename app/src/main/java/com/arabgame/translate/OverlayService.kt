@@ -1,0 +1,244 @@
+package com.arabgame.translate
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+/**
+ * خدمة تعمل في الخلفية وتقوم بثلاث مهام:
+ * 1) عرض نافذة عائمة قابلة للتحريك فوق أي تطبيق/لعبة.
+ * 2) التقاط الشاشة عبر MediaProjection وتشغيل OCR (ML Kit) لاستخراج النص المرسوم.
+ * 3) إرسال النص المستخرج إلى TranslationHub لترجمته وعرضه.
+ */
+class OverlayService : Service() {
+
+    private lateinit var windowManager: WindowManager
+    private var overlayView: View? = null
+    private var translationText: TextView? = null
+    private lateinit var params: WindowManager.LayoutParams
+
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+
+    private val ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var lastCapture = 0L
+    private var lastShown = ""
+
+    companion object {
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_DATA = "data"
+        const val CHANNEL_ID = "arabgame_overlay"
+        var isRunning = false
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        TranslationCache.init(this)
+        TranslationHub.setListener { showTranslation(it) }
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(1, buildNotification())
+        val data = intent?.getParcelableExtra<Intent>(EXTRA_DATA)
+        if (data != null) {
+            val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+            startCapture(resultCode, data)
+        }
+        showOverlay()
+        isRunning = true
+        return START_STICKY
+    }
+
+    private fun showOverlay() {
+        if (overlayView != null) return
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val inflater = LayoutInflater.from(this)
+        overlayView = inflater.inflate(R.layout.overlay_bubble, null)
+        translationText = overlayView!!.findViewById(R.id.tvTranslation)
+        translationText?.text = "بانتظار النصوص..."
+
+        params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else
+                WindowManager.LayoutParams.TYPE_PHONE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        params.x = 0
+        params.y = 250
+        windowManager.addView(overlayView, params)
+        setupDrag()
+    }
+
+    private fun setupDrag() {
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        overlayView?.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = initialX + (event.rawX - initialTouchX).toInt()
+                    params.y = initialY + (event.rawY - initialTouchY).toInt()
+                    windowManager.updateViewLayout(overlayView, params)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun showTranslation(text: String) {
+        if (text == lastShown) return
+        lastShown = text
+        handler.post { translationText?.text = text }
+    }
+
+    private fun startCapture(resultCode: Int, data: Intent) {
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        mediaProjection = mpm.getMediaProjection(resultCode, data)
+
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(metrics)
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        val density = metrics.densityDpi
+
+        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        imageReader?.setOnImageAvailableListener({ reader ->
+            val now = System.currentTimeMillis()
+            if (now - lastCapture < 800) {
+                reader.acquireLatestImage()?.close()
+                return@setOnImageAvailableListener
+            }
+            lastCapture = now
+            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+            val bitmap = try {
+                imageToBitmap(image, width, height)
+            } finally {
+                image.close()
+            }
+            ocrScope.launch {
+                try {
+                    val input = InputImage.fromBitmap(bitmap, 0)
+                    recognizer.process(input)
+                        .addOnSuccessListener { visionText ->
+                            val text = visionText.text
+                                .lines()
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() && it.length > 1 }
+                                .joinToString(" ")
+                            if (text.isNotBlank()) TranslationHub.submit(text)
+                        }
+                        .addOnFailureListener { }
+                } catch (e: Exception) {
+                    // تجاهل أخطاء الإطار الواحد
+                }
+            }
+        }, null)
+
+        virtualDisplay = mediaProjection?.createVirtualDisplay(
+            "ArabGameCapture",
+            width, height, density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader?.surface, null, null
+        )
+    }
+
+    private fun imageToBitmap(image: android.media.Image, width: Int, height: Int): Bitmap {
+        val planes = image.planes
+        val buffer = planes[0].buffer
+        val pixelStride = planes[0].pixelStride
+        val rowStride = planes[0].rowStride
+        val rowPadding = rowStride - pixelStride * width
+        val full = Bitmap.createBitmap(
+            width + rowPadding / pixelStride, height,
+            Bitmap.Config.ARGB_8888
+        )
+        full.copyPixelsFromBuffer(buffer)
+        return Bitmap.createBitmap(full, 0, 0, width, height)
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val chan = NotificationChannel(
+                CHANNEL_ID, "ArabGame Translate",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            getSystemService(NotificationManager::class.java).createNotificationChannel(chan)
+        }
+    }
+
+    private fun buildNotification(): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("ArabGame Translate")
+            .setContentText("خدمة الترجمة تعمل في الخلفية")
+            .setSmallIcon(R.drawable.ic_notification)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+
+    override fun onDestroy() {
+        super.onDestroy()
+        overlayView?.let { windowManager.removeView(it) }
+        overlayView = null
+        virtualDisplay?.release()
+        imageReader?.close()
+        mediaProjection?.stop()
+        try {
+            recognizer.close()
+        } catch (_: Exception) {
+        }
+        isRunning = false
+        TranslationHub.setListener { }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}

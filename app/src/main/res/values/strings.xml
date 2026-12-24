@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">ArabGame Translate</string>
+    <string name="btn_accessibility">1) تفعيل خدمة إمكانية الوصول</string>
+    <string name="btn_overlay">2) منح إذن النافذة العائمة</string>
+    <string name="btn_start">3) بدء خدمة الترجمة</string>
+    <string name="acc_service_desc">يكتشف هذا التطبيق النصوص داخل الألعاب ويعرض ترجمتها فوق الشاشة تلقائياً.</string>
+</resources>
