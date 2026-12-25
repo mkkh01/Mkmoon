@@ -20,12 +20,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
-import android.view.Gravity
-import android.view.LayoutInflater
-import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
-import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -38,16 +33,13 @@ import kotlinx.coroutines.launch
 
 /**
  * خدمة تعمل في الخلفية وتقوم بثلاث مهام:
- * 1) عرض نافذة عائمة قابلة للتحريك فوق أي تطبيق/لعبة.
- * 2) التقاط الشاشة عبر MediaProjection وتشغيل OCR (ML Kit) لاستخراج النص المرسوم.
- * 3) إرسال النص المستخرج إلى TranslationHub لترجمته وعرضه.
+ * 1) التقاط الشاشة عبر MediaProjection.
+ * 2) استخراج النصوص عبر ML Kit OCR مع Bounding Boxes — تحديد موقع كل نص.
+ * 3) ترجمة النصوص إلى العربية وعرضها فوق النص الأصلي في نفس موقعه.
+ *
+ * السلسلة: Screen Capture → OCR → Text Detection (boxes) → Translation → Arabic Overlay
  */
 class OverlayService : Service() {
-
-    private lateinit var windowManager: WindowManager
-    private var overlayView: View? = null
-    private var translationText: TextView? = null
-    private lateinit var params: WindowManager.LayoutParams
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -56,11 +48,16 @@ class OverlayService : Service() {
     private var ocrScope: CoroutineScope? = null
     private var ocrJob: Job? = null
     private var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
+    private var lastCapture = 0L
+    private var lastHash = 0L
+    private var captureActive = false
+    private val pendingTranslations = HashMap<String, Long>()
+    private val pendingLock = Any()
+
     private val handler = Handler(Looper.getMainLooper())
 
-    private var lastCapture = 0L
-    private var lastShown = ""
-    private var captureActive = false
+    // لا نعيد تشغيل OCR على شاشة لم تتغير
+    private val FRAME_COOLDOWN_MS = 1100L
 
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
@@ -71,29 +68,21 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        try {
-            TranslationCache.init(this)
-        } catch (_: Exception) {}
-        try {
-            TranslationHub.setListener { showTranslation(it) }
-        } catch (_: Exception) {}
+        try { TranslationCache.init(this) } catch (_: Exception) {}
+        try { ArabicOverlayManager.init(this) } catch (_: Exception) {}
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // إذن الخدمة المقدمة: MediaProjection
         startForegroundSafely()
 
-        // توافق كامل على جميع الإصدارات (deprecated لكنه يعمل على كل شيء)
         @Suppress("DEPRECATION")
         val data = intent?.getParcelableExtra<Intent>(EXTRA_DATA)
         if (data != null) {
             val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
-            // إذا كان هناك التقاط سابق فعّال، أعد ضبطه أولاً
             if (captureActive) stopCapture()
             startCapture(resultCode, data)
         }
-        showOverlay()
         isRunning = true
         return START_STICKY
     }
@@ -115,76 +104,13 @@ class OverlayService : Service() {
         }
     }
 
-    private fun showOverlay() {
-        if (overlayView != null) return
-        try {
-            windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val inflater = LayoutInflater.from(this)
-            overlayView = inflater.inflate(R.layout.overlay_bubble, null)
-            translationText = overlayView!!.findViewById(R.id.tvTranslation)
-            translationText?.text = "بانتظار النصوص..."
-
-            params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                else
-                    WindowManager.LayoutParams.TYPE_PHONE,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            )
-            params.gravity = Gravity.TOP or Gravity.START
-            params.x = 0
-            params.y = 250
-            windowManager.addView(overlayView, params)
-            setupDrag()
-        } catch (e: Exception) {
-            android.util.Log.e("OverlayService", "showOverlay failed: ${e.message}")
-            overlayView = null
-            translationText = null
-        }
-    }
-
-    private fun setupDrag() {
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
-        overlayView?.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - initialTouchX).toInt()
-                    params.y = initialY + (event.rawY - initialTouchY).toInt()
-                    try { windowManager.updateViewLayout(overlayView, params) } catch (_: Exception) {}
-                    true
-                }
-                else -> false
-            }
-        }
-    }
-
-    private fun showTranslation(text: String) {
-        if (text == lastShown) return
-        lastShown = text
-        handler.post {
-            try { translationText?.text = text } catch (_: Exception) {}
-        }
-    }
-
     // ---------- الالتقاط والـ OCR ----------
 
     private fun startCapture(resultCode: Int, data: Intent) {
         if (captureActive) stopCapture()
+        try { Translator.ensureModel() } catch (_: Exception) {}
         captureActive = true
+        lastHash = 0L
         ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         ocrJob = ocrScope?.coroutineContext?.get(Job)
         try {
@@ -204,7 +130,10 @@ class OverlayService : Service() {
             imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
             val reader = imageReader ?: return
             reader.setOnImageAvailableListener({ imgReader ->
-                onImageAvailable(imgReader, width, height)
+                val scope = ocrScope
+                scope?.launch {
+                    processFrame(imgReader, width, height)
+                }
             }, null)
 
             virtualDisplay = mediaProjection?.createVirtualDisplay(
@@ -236,16 +165,18 @@ class OverlayService : Service() {
         ocrScope = null
         try { recognizer?.close() } catch (_: Exception) {}
         recognizer = null
+        synchronized(pendingLock) { pendingTranslations.clear() }
     }
 
-    private fun onImageAvailable(reader: ImageReader, width: Int, height: Int) {
+    private fun processFrame(reader: ImageReader, width: Int, height: Int) {
         try {
             val now = System.currentTimeMillis()
-            if (now - lastCapture < 800) {
+            if (now - lastCapture < FRAME_COOLDOWN_MS) {
                 reader.acquireLatestImage()?.close()
                 return
             }
             lastCapture = now
+
             val image = reader.acquireLatestImage() ?: return
             val bitmap = try {
                 imageToBitmap(image, width, height)
@@ -253,31 +184,121 @@ class OverlayService : Service() {
                 try { image.close() } catch (_: Exception) {}
             }
             if (bitmap == null) return
-            val scope = ocrScope ?: return
-            scope.launch {
-                try {
-                    val recognizer = getRecognizer()
-                    val input = InputImage.fromBitmap(bitmap, 0)
-                    recognizer.process(input)
-                        .addOnSuccessListener { visionText ->
-                            try {
-                                val text = visionText.text
-                                    .lines()
-                                    .map { it.trim() }
-                                    .filter { it.isNotBlank() && it.length > 1 }
-                                    .joinToString(" ")
-                                if (text.isNotBlank()) TranslationHub.submit(text)
-                            } catch (_: Exception) {}
-                        }
-                        .addOnFailureListener {
-                            // تجاهل أخطاء الإطار الواحد
-                        }
-                } catch (_: Exception) {
+
+            // تجاهل الإطارات المتطابقة (الشاشة ثابتة)
+            val hash = sampleHash(bitmap)
+            if (hash == lastHash) return
+            lastHash = hash
+
+            processBitmapsOCR(bitmap)
+        } catch (e: Exception) {
+            // تجاهل أخطاء الإطار الواحد
+        }
+    }
+
+    private fun processBitmapsOCR(bitmap: Bitmap) {
+        val scope = ocrScope ?: return
+        try {
+            val recognizer = getRecognizer()
+            val input = InputImage.fromBitmap(bitmap, 0)
+            recognizer.process(input)
+                .addOnSuccessListener { visionText ->
+                    handler.post {
+                        try { onOcrComplete(visionText) } catch (_: Exception) {}
+                    }
+                }
+                .addOnFailureListener {
                     // تجاهل أخطاء الإطار الواحد
                 }
-            }
         } catch (_: Exception) {
-            // تجاهل أخطاء الإطار الواحد
+            // تجاهل
+        }
+    }
+
+    private fun onOcrComplete(visionText: com.google.mlkit.vision.text.Text) {
+        val lines = TextDetector.detect(visionText)
+        val blocks = TextDetector.groupLines(lines)
+            .filter { isRelevantBlock(it) }
+
+        val currentKeys = HashSet<String>()
+        for (block in blocks) {
+            currentKeys.add(block.key)
+            val translated = TranslationCache.get(block.key)
+            if (translated != null) {
+                showBlock(block, translated)
+            } else if (isRequestInFlight(block.key)) {
+                // الترجمة قيد التنفيذ بالفعل — سيُعرض عند اكتمالها
+            } else {
+                dispatchTranslation(block)
+            }
+        }
+
+        // إلغاء كل الكتل التي لم تعود للشاشة
+        ArabicOverlayManager.retain(currentKeys)
+    }
+
+    private fun isRelevantBlock(block: OverlayBlock): Boolean {
+        // تجاهل الكتل الصغيرة جداً
+        if (block.heightPx < 18 && block.widthPx < 80) return false
+        // تجاهل النصوص العربية (جاهزة بالفعل)، والأسطر الرقمية البحتة
+        val text = block.text.trim()
+        val arabicChars = text.count { it.code in 0x0600..0x06FF || it.code in 0x0750..0x077F }
+        val latinOrDigit = text.count { it.isLetterOrDigit() }
+        if (latinOrDigit < 2) return false
+        if (arabicChars > latinOrDigit * 2) return false
+        return true
+    }
+
+    private fun dispatchTranslation(block: OverlayBlock) {
+        val key = block.key
+        synchronized(pendingLock) { pendingTranslations[key] = System.currentTimeMillis() }
+        ocrScope?.launch {
+            try {
+                val translated = Translator.translate(block.text).trim()
+                if (translated.isNotBlank() && translated != block.text.trim()) {
+                    TranslationCache.put(key, translated)
+                    showBlock(block, translated)
+                }
+            } catch (_: Exception) {
+                // تجاهل
+            } finally {
+                synchronized(pendingLock) { pendingTranslations.remove(key) }
+            }
+        }
+    }
+
+    private fun isRequestInFlight(key: String): Boolean {
+        val ts = synchronized(pendingLock) { pendingTranslations[key] } ?: return false
+        // إذا تجاوزت الترجمة 15 ثانية، أعد التكرار
+        if (System.currentTimeMillis() - ts > 15000) {
+            synchronized(pendingLock) { pendingTranslations.remove(key) }
+            return false
+        }
+        return true
+    }
+
+    private fun showBlock(block: OverlayBlock, translated: String) {
+        handler.post {
+            try { ArabicOverlayManager.setBlock(block, translated) } catch (_: Exception) {}
+        }
+    }
+
+    // ---------- أدوات ----------
+
+    private fun sampleHash(bitmap: Bitmap): Long {
+        try {
+            var hash = 0L
+            val stepX = maxOf(1, bitmap.width / 14)
+            val stepY = maxOf(1, bitmap.height / 14)
+            for (y in 0 until bitmap.height step stepY) {
+                for (x in 0 until bitmap.width step stepX) {
+                    val c = bitmap.getPixel(x, y)
+                    hash = hash * 31 + c
+                }
+            }
+            return hash
+        } catch (_: Exception) {
+            return 0L
         }
     }
 
@@ -365,12 +386,7 @@ class OverlayService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         try { stopCapture() } catch (_: Exception) {}
-        try {
-            overlayView?.let { windowManager.removeView(it) }
-        } catch (_: Exception) {}
-        overlayView = null
-        translationText = null
-        try { TranslationHub.clearListener() } catch (_: Exception) {}
+        try { ArabicOverlayManager.removeAll() } catch (_: Exception) {}
         try { TranslationCache.flush() } catch (_: Exception) {}
         isRunning = false
     }
