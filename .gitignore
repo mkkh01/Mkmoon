@@ -7,3 +7,8 @@
 /captures
 .externalNativeBuild
 .cxx
+# Android build artifacts — never track these
+/app/build
+**/build
+**/.gradle
+**/local.properties
