@@ -72,7 +72,18 @@ class OverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(1, buildNotification())
+        // Android 12+ (API 31): عندما يعلن الـ manifest نوع الخدمة (mediaProjection)،
+        // يجب تمرير النوع الصحيح هنا وإلا يخرج التطبيق فوراً.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            startForeground(
+                1,
+                buildNotification(),
+                Service.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            startForeground(1, buildNotification())
+        }
         val data = intent?.getParcelableExtra<Intent>(EXTRA_DATA)
         if (data != null) {
             val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
@@ -85,28 +96,35 @@ class OverlayService : Service() {
 
     private fun showOverlay() {
         if (overlayView != null) return
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val inflater = LayoutInflater.from(this)
-        overlayView = inflater.inflate(R.layout.overlay_bubble, null)
-        translationText = overlayView!!.findViewById(R.id.tvTranslation)
-        translationText?.text = "بانتظار النصوص..."
+        try {
+            windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val inflater = LayoutInflater.from(this)
+            overlayView = inflater.inflate(R.layout.overlay_bubble, null)
+            translationText = overlayView!!.findViewById(R.id.tvTranslation)
+            translationText?.text = "بانتظار النصوص..."
 
-        params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else
-                WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                    or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        )
-        params.gravity = Gravity.TOP or Gravity.START
-        params.x = 0
-        params.y = 250
-        windowManager.addView(overlayView, params)
-        setupDrag()
+            params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                else
+                    WindowManager.LayoutParams.TYPE_PHONE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+            params.gravity = Gravity.TOP or Gravity.START
+            params.x = 0
+            params.y = 250
+            windowManager.addView(overlayView, params)
+            setupDrag()
+        } catch (e: Exception) {
+            // إذن النافذة العائمة غير متاح أو حدث خطأ أثناء إضافة العرض
+            android.util.Log.e("OverlayService", "showOverlay failed: ${e.message}")
+            overlayView = null
+            translationText = null
+        }
     }
 
     private fun setupDrag() {
@@ -146,8 +164,15 @@ class OverlayService : Service() {
 
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealMetrics(metrics)
+        try {
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay?.getRealMetrics(metrics)
+        } catch (_: Exception) {}
+        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
+            metrics.widthPixels = 1080
+            metrics.heightPixels = 1920
+            metrics.densityDpi = 320
+        }
         val width = metrics.widthPixels
         val height = metrics.heightPixels
         val density = metrics.densityDpi
