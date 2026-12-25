@@ -228,7 +228,7 @@ class OverlayService : Service() {
         imageReader = null
         try { mediaProjection?.stop() } catch (_: Exception) {}
         mediaProjection = null
-        try { ocrScope?.cancel() } catch (_: Exception) {}
+        try { ocrScope?.coroutineContext?.cancel() } catch (_: Exception) {}
         ocrScope = null
         try { recognizer?.close() } catch (_: Exception) {}
         recognizer = null
