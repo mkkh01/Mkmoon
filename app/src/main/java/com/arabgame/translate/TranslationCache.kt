@@ -27,6 +27,7 @@ object TranslationCache {
     private var pendingWrites = LinkedHashMap<String, String>()
     private var lastFlushMs = 0L
     private var executor: ThreadPoolExecutor? = null
+    private val readLock = Any()
 
     fun init(context: Context) {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -38,10 +39,10 @@ object TranslationCache {
         ensureExecutor(context.applicationContext)
     }
 
-    fun get(key: String): String? = mem[key]
+    fun get(key: String): String? = synchronized(readLock) { mem[key] }
 
     fun put(key: String, value: String) {
-        mem[key] = value
+        synchronized(readLock) { mem[key] = value }
         synchronized(writeLock) {
             pendingWrites[key] = value
             val now = System.currentTimeMillis()

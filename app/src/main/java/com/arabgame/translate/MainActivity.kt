@@ -47,6 +47,18 @@ class MainActivity : AppCompatActivity() {
         startCaptureFlow()
     }
 
+    override fun onResume() {
+        super.onResume()
+        // عندما تكون الخدمة تعمل لا نغيّر رسالة الإنجاز الظاهرة للمستخدم
+        if (OverlayService.isRunning) return
+        val overlayOn = Settings.canDrawOverlays(this)
+        if (!overlayOn) {
+            updateStatus("فعّل إذن النافذة العائمة أولاً (زر رقم 2)، ثم اضغط بدء الخدمة (زر رقم 3).")
+        } else {
+            updateStatus("اضغط بدء الخدمة (زر رقم 3) ثم افتح النص الذي تريد ترجمتُه.")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)

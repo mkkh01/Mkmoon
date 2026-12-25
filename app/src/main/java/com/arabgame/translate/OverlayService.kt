@@ -66,6 +66,11 @@ class OverlayService : Service() {
         var isRunning = false
     }
 
+    // حالة الخدمة الظاهرة للمستخدم عبر الإشعار + السجل
+    private var overlayStatus = "جاري التهيئة..."
+    private var lastNotificationPush = 0L
+    private val statusLock = Any()
+
     override fun onCreate() {
         super.onCreate()
         try { TranslationCache.init(this) } catch (_: Exception) {}
@@ -119,6 +124,8 @@ class OverlayService : Service() {
             if (mediaProjection == null) {
                 captureActive = false
                 android.util.Log.e("OverlayService", "getMediaProjection returned null")
+                synchronized(statusLock) { overlayStatus = "فشل التقاط الشاشة (MediaProjection)" }
+                pushNotificationStatus()
                 return
             }
 
@@ -198,6 +205,7 @@ class OverlayService : Service() {
 
     private fun processBitmapsOCR(bitmap: Bitmap) {
         val scope = ocrScope ?: return
+        android.util.Log.d("OverlayService", "OCR frame: ${bitmap.width}x${bitmap.height}")
         try {
             val recognizer = getRecognizer()
             val input = InputImage.fromBitmap(bitmap, 0)
@@ -207,8 +215,10 @@ class OverlayService : Service() {
                         try { onOcrComplete(visionText) } catch (_: Exception) {}
                     }
                 }
-                .addOnFailureListener {
-                    // تجاهل أخطاء الإطار الواحد
+                .addOnFailureListener { e ->
+                    android.util.Log.e("OverlayService", "OCR failed: ${e.message}")
+                    synchronized(statusLock) { overlayStatus = "فشل OCR: ${e.message ?: "؟"}" }
+                    pushNotificationStatus()
                 }
         } catch (_: Exception) {
             // تجاهل
@@ -221,20 +231,29 @@ class OverlayService : Service() {
             .filter { isRelevantBlock(it) }
 
         val currentKeys = HashSet<String>()
+        var cacheHits = 0
+        var inFlight = 0
         for (block in blocks) {
             currentKeys.add(block.key)
             val translated = TranslationCache.get(block.key)
             if (translated != null) {
+                cacheHits++
                 showBlock(block, translated)
             } else if (isRequestInFlight(block.key)) {
+                inFlight++
                 // الترجمة قيد التنفيذ بالفعل — سيُعرض عند اكتمالها
             } else {
                 dispatchTranslation(block)
             }
         }
 
-        // إلغاء كل الكتل التي لم تعود للشاشة
+        // إزالة الكتل التي لم تعد في الشاشة (مع حماية: لا تُزال إن كانت النتائج فارغة)
         ArabicOverlayManager.retain(currentKeys)
+
+        synchronized(statusLock) {
+            overlayStatus = "OCR: ${blocks.size} مجموعة ($cacheHits مخبأة، $inFlight قيد التنفيذ)"
+        }
+        pushNotificationStatus()
     }
 
     private fun isRelevantBlock(block: OverlayBlock): Boolean {
@@ -279,7 +298,12 @@ class OverlayService : Service() {
 
     private fun showBlock(block: OverlayBlock, translated: String) {
         handler.post {
-            try { ArabicOverlayManager.setBlock(block, translated) } catch (_: Exception) {}
+            try {
+                val ok = ArabicOverlayManager.setBlock(block, translated)
+                if (!ok) {
+                    android.util.Log.w("OverlayService", "Overlay not shown for: ${block.text.take(60)}")
+                }
+            } catch (_: Exception) {}
         }
     }
 
@@ -367,9 +391,10 @@ class OverlayService : Service() {
 
     private fun buildNotification(): Notification =
         try {
+            val status = synchronized(statusLock) { overlayStatus }
             NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("ArabGame Translate")
-                .setContentText("خدمة الترجمة تعمل في الخلفية")
+                .setContentText(status)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -382,6 +407,16 @@ class OverlayService : Service() {
                 .setOngoing(true)
                 .build()
         }
+
+    private fun pushNotificationStatus() {
+        val now = System.currentTimeMillis()
+        if (now - lastNotificationPush < 800L) return
+        lastNotificationPush = now
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(1, buildNotification())
+        } catch (_: Exception) {}
+    }
 
     override fun onDestroy() {
         super.onDestroy()
