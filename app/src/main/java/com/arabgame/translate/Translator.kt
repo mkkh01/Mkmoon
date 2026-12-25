@@ -27,11 +27,15 @@ object Translator {
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 10000
                 conn.readTimeout = 10000
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty("User-Agent", "ArabGameTranslate/1.0")
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 conn.disconnect()
                 val json = JSONObject(body)
-                val result = json.getJSONObject("responseData").getString("translatedText")
-                if (result.isNotBlank()) result else text
+                // تحقق من وجود responseData
+                val data = json.optJSONObject("responseData") ?: return@withContext text
+                val result = data.optString("translatedText")
+                if (result.isNullOrBlank()) text else result
             } catch (e: Exception) {
                 Log.e(TAG, "translate failed: ${e.message}")
                 text

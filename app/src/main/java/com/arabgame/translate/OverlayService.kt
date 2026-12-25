@@ -11,6 +11,7 @@ import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -51,12 +52,13 @@ class OverlayService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
 
-    private val ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private var ocrScope: CoroutineScope? = null
+    private var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private var lastCapture = 0L
     private var lastShown = ""
+    private var captureActive = false
 
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
@@ -67,32 +69,48 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        TranslationCache.init(this)
-        TranslationHub.setListener { showTranslation(it) }
+        try {
+            TranslationCache.init(this)
+        } catch (_: Exception) {}
+        try {
+            TranslationHub.setListener { showTranslation(it) }
+        } catch (_: Exception) {}
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Android 12+ (API 31): عندما يعلن الـ manifest نوع الخدمة (mediaProjection)،
-        // يجب تمرير النوع الصحيح هنا وإلا يخرج التطبيق فوراً.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            startForeground(
-                1,
-                buildNotification(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            startForeground(1, buildNotification())
-        }
+        // إذن الخدمة المقدمة: MediaProjection
+        startForegroundSafely()
+
+        // توافق كامل على جميع الإصدارات (deprecated لكنه يعمل على كل شيء)
+        @Suppress("DEPRECATION")
         val data = intent?.getParcelableExtra<Intent>(EXTRA_DATA)
         if (data != null) {
             val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+            // إذا كان هناك التقاط سابق فعّال، أعد ضبطه أولاً
+            if (captureActive) stopCapture()
             startCapture(resultCode, data)
         }
         showOverlay()
         isRunning = true
         return START_STICKY
+    }
+
+    private fun startForegroundSafely() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                startForeground(
+                    1,
+                    buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                startForeground(1, buildNotification())
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("OverlayService", "startForeground failed: ${e.message}")
+        }
     }
 
     private fun showOverlay() {
@@ -121,7 +139,6 @@ class OverlayService : Service() {
             windowManager.addView(overlayView, params)
             setupDrag()
         } catch (e: Exception) {
-            // إذن النافذة العائمة غير متاح أو حدث خطأ أثناء إضافة العرض
             android.util.Log.e("OverlayService", "showOverlay failed: ${e.message}")
             overlayView = null
             translationText = null
@@ -145,7 +162,7 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     params.x = initialX + (event.rawX - initialTouchX).toInt()
                     params.y = initialY + (event.rawY - initialTouchY).toInt()
-                    windowManager.updateViewLayout(overlayView, params)
+                    try { windowManager.updateViewLayout(overlayView, params) } catch (_: Exception) {}
                     true
                 }
                 else -> false
@@ -156,114 +173,202 @@ class OverlayService : Service() {
     private fun showTranslation(text: String) {
         if (text == lastShown) return
         lastShown = text
-        handler.post { translationText?.text = text }
+        handler.post {
+            try { translationText?.text = text } catch (_: Exception) {}
+        }
     }
 
+    // ---------- الالتقاط والـ OCR ----------
+
     private fun startCapture(resultCode: Int, data: Intent) {
-        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        mediaProjection = mpm.getMediaProjection(resultCode, data)
-
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val metrics = DisplayMetrics()
+        if (captureActive) stopCapture()
+        captureActive = true
+        ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay?.getRealMetrics(metrics)
-        } catch (_: Exception) {}
-        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
-            metrics.widthPixels = 1080
-            metrics.heightPixels = 1920
-            metrics.densityDpi = 320
-        }
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
-        val density = metrics.densityDpi
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            mediaProjection = mpm.getMediaProjection(resultCode, data)
+            if (mediaProjection == null) {
+                captureActive = false
+                android.util.Log.e("OverlayService", "getMediaProjection returned null")
+                return
+            }
 
-        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-        imageReader?.setOnImageAvailableListener({ reader ->
+            val metrics = getScreenMetrics()
+            val width = metrics.first
+            val height = metrics.second
+            val density = metrics.third
+
+            imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            val reader = imageReader ?: return
+            reader.setOnImageAvailableListener({ imgReader ->
+                onImageAvailable(imgReader, width, height)
+            }, null)
+
+            virtualDisplay = mediaProjection?.createVirtualDisplay(
+                "ArabGameCapture",
+                width, height, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader?.surface, null, null
+            )
+            if (virtualDisplay == null) {
+                captureActive = false
+                android.util.Log.e("OverlayService", "createVirtualDisplay returned null")
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("OverlayService", "startCapture failed: ${e.message}")
+            stopCapture()
+        }
+    }
+
+    private fun stopCapture() {
+        captureActive = false
+        try { virtualDisplay?.release() } catch (_: Exception) {}
+        virtualDisplay = null
+        try { imageReader?.close() } catch (_: Exception) {}
+        imageReader = null
+        try { mediaProjection?.stop() } catch (_: Exception) {}
+        mediaProjection = null
+        try { ocrScope?.cancel() } catch (_: Exception) {}
+        ocrScope = null
+        try { recognizer?.close() } catch (_: Exception) {}
+        recognizer = null
+    }
+
+    private fun onImageAvailable(reader: ImageReader, width: Int, height: Int) {
+        try {
             val now = System.currentTimeMillis()
             if (now - lastCapture < 800) {
                 reader.acquireLatestImage()?.close()
-                return@setOnImageAvailableListener
+                return
             }
             lastCapture = now
-            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+            val image = reader.acquireLatestImage() ?: return
             val bitmap = try {
                 imageToBitmap(image, width, height)
             } finally {
-                image.close()
+                try { image.close() } catch (_: Exception) {}
             }
-            ocrScope.launch {
+            if (bitmap == null) return
+            val scope = ocrScope ?: return
+            scope.launch {
                 try {
+                    val recognizer = getRecognizer()
                     val input = InputImage.fromBitmap(bitmap, 0)
                     recognizer.process(input)
                         .addOnSuccessListener { visionText ->
-                            val text = visionText.text
-                                .lines()
-                                .map { it.trim() }
-                                .filter { it.isNotBlank() && it.length > 1 }
-                                .joinToString(" ")
-                            if (text.isNotBlank()) TranslationHub.submit(text)
+                            try {
+                                val text = visionText.text
+                                    .lines()
+                                    .map { it.trim() }
+                                    .filter { it.isNotBlank() && it.length > 1 }
+                                    .joinToString(" ")
+                                if (text.isNotBlank()) TranslationHub.submit(text)
+                            } catch (_: Exception) {}
                         }
-                        .addOnFailureListener { }
-                } catch (e: Exception) {
+                        .addOnFailureListener {
+                            // تجاهل أخطاء الإطار الواحد
+                        }
+                } catch (_: Exception) {
                     // تجاهل أخطاء الإطار الواحد
                 }
             }
-        }, null)
-
-        virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "ArabGameCapture",
-            width, height, density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface, null, null
-        )
+        } catch (_: Exception) {
+            // تجاهل أخطاء الإطار الواحد
+        }
     }
 
-    private fun imageToBitmap(image: android.media.Image, width: Int, height: Int): Bitmap {
-        val planes = image.planes
-        val buffer = planes[0].buffer
-        val pixelStride = planes[0].pixelStride
-        val rowStride = planes[0].rowStride
-        val rowPadding = rowStride - pixelStride * width
-        val full = Bitmap.createBitmap(
-            width + rowPadding / pixelStride, height,
-            Bitmap.Config.ARGB_8888
-        )
-        full.copyPixelsFromBuffer(buffer)
-        return Bitmap.createBitmap(full, 0, 0, width, height)
+    private fun getScreenMetrics(): Triple<Int, Int, Int> {
+        return try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val metrics = DisplayMetrics()
+            val display = wm.defaultDisplay
+            if (display != null) {
+                @Suppress("DEPRECATION")
+                display.getRealMetrics(metrics)
+            }
+            if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
+                Triple(1080, 1920, 320)
+            } else {
+                Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+            }
+        } catch (_: Exception) {
+            Triple(1080, 1920, 320)
+        }
     }
+
+    private fun getRecognizer(): com.google.mlkit.vision.text.TextRecognizer {
+        if (recognizer == null) {
+            recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        }
+        return recognizer!!
+    }
+
+    private fun imageToBitmap(image: Image, width: Int, height: Int): Bitmap? {
+        try {
+            val planes = image.planes
+            if (planes == null || planes.isEmpty()) return null
+            val plane = planes[0]
+            val buffer = plane.buffer
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            if (pixelStride <= 0 || rowStride < pixelStride * width) return null
+            val rowPadding = rowStride - pixelStride * width
+            val full = Bitmap.createBitmap(
+                width + rowPadding / pixelStride, height,
+                Bitmap.Config.ARGB_8888
+            )
+            full.copyPixelsFromBuffer(buffer)
+            return Bitmap.createBitmap(full, 0, 0, width, height)
+        } catch (e: Exception) {
+            android.util.Log.e("OverlayService", "imageToBitmap failed: ${e.message}")
+            return null
+        }
+    }
+
+    // ---------- الإشعارات ----------
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val chan = NotificationChannel(
-                CHANNEL_ID, "ArabGame Translate",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            getSystemService(NotificationManager::class.java).createNotificationChannel(chan)
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val chan = NotificationChannel(
+                    CHANNEL_ID, "ArabGame Translate",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+                nm.createNotificationChannel(chan)
+            } catch (_: Exception) {}
         }
     }
 
     private fun buildNotification(): Notification =
-        NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("ArabGame Translate")
-            .setContentText("خدمة الترجمة تعمل في الخلفية")
-            .setSmallIcon(R.drawable.ic_notification)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+        try {
+            NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("ArabGame Translate")
+                .setContentText("خدمة الترجمة تعمل في الخلفية")
+                .setSmallIcon(R.drawable.ic_notification)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setOngoing(true)
+                .build()
+        } catch (e: Exception) {
+            NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("ArabGame Translate")
+                .setContentText("تعمل في الخلفية")
+                .setSmallIcon(R.drawable.ic_notification)
+                .setOngoing(true)
+                .build()
+        }
 
     override fun onDestroy() {
         super.onDestroy()
-        overlayView?.let { windowManager.removeView(it) }
-        overlayView = null
-        virtualDisplay?.release()
-        imageReader?.close()
-        mediaProjection?.stop()
+        try { stopCapture() } catch (_: Exception) {}
         try {
-            recognizer.close()
-        } catch (_: Exception) {
-        }
+            overlayView?.let { windowManager.removeView(it) }
+        } catch (_: Exception) {}
+        overlayView = null
+        translationText = null
+        try { TranslationHub.clearListener() } catch (_: Exception) {}
+        try { TranslationCache.flush() } catch (_: Exception) {}
         isRunning = false
-        TranslationHub.setListener { }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

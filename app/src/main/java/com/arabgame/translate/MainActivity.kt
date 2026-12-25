@@ -16,21 +16,28 @@ import androidx.core.content.ContextCompat
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
+    private var startingService = false
 
     // نتيجة طلب إذن التقاط الشاشة (MediaProjection)
     private val mediaProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        if (this.isFinishing) return@registerForActivityResult
         if (result.resultCode == RESULT_OK && result.data != null) {
-            val intent = Intent(this, OverlayService::class.java).apply {
-                putExtra(OverlayService.EXTRA_RESULT_CODE, result.resultCode)
-                putExtra(OverlayService.EXTRA_DATA, result.data)
+            try {
+                val intent = Intent(this, OverlayService::class.java).apply {
+                    putExtra(OverlayService.EXTRA_RESULT_CODE, result.resultCode)
+                    putExtra(OverlayService.EXTRA_DATA, result.data)
+                }
+                ContextCompat.startForegroundService(this, intent)
+                updateStatus("الخدمة تعمل ✅ ارفع التطبيق الذي تريد ترجمته الآن.")
+            } catch (e: Exception) {
+                updateStatus("حدث خطأ أثناء بدء الخدمة: ${e.message}")
             }
-            ContextCompat.startForegroundService(this, intent)
-            updateStatus("الخدمة تعمل ✅ ارفع التطبيق الذي تريد ترجمته الآن.")
         } else {
             updateStatus("تم رفض إذن التقاط الشاشة. لن يعمل الـ OCR للنصوص المرسومة.")
         }
+        startingService = false
     }
 
     // طلب إذن الإشعارات (أندرويد 13 فأعلى)
@@ -47,7 +54,6 @@ class MainActivity : AppCompatActivity() {
         statusText = findViewById(R.id.tvStatus)
 
         findViewById<Button>(R.id.btnAccessibility).setOnClickListener {
-            // فتح إعدادات إمكانية الوصول لتفعيل الخدمة يدوياً
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
 
@@ -64,8 +70,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnStart).setOnClickListener {
+            if (startingService) return@setOnClickListener
+            startingService = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) // callback → startCaptureFlow
             } else {
                 startCaptureFlow()
             }
@@ -77,14 +85,24 @@ class MainActivity : AppCompatActivity() {
     private fun startCaptureFlow() {
         if (!Settings.canDrawOverlays(this)) {
             updateStatus("يلزم منح إذن النافذة العائمة أولاً (زر رقم 2).")
+            startingService = false
             return
         }
-        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE)
-                as android.media.projection.MediaProjectionManager
-        mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+        try {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE)
+                    as android.media.projection.MediaProjectionManager
+            mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+        } catch (e: Exception) {
+            updateStatus("تعذّر طلب إذن التقاط الشاشة: ${e.message}")
+            startingService = false
+        }
     }
 
     private fun updateStatus(s: String) {
-        statusText.text = s
+        try {
+            if (!isFinishing) {
+                statusText.text = s
+            }
+        } catch (_: Exception) {}
     }
 }
