@@ -33,6 +33,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -53,6 +54,7 @@ class OverlayService : Service() {
     private var imageReader: ImageReader? = null
 
     private var ocrScope: CoroutineScope? = null
+    private var ocrJob: Job? = null
     private var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
     private val handler = Handler(Looper.getMainLooper())
 
@@ -184,6 +186,7 @@ class OverlayService : Service() {
         if (captureActive) stopCapture()
         captureActive = true
         ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        ocrJob = ocrScope?.coroutineContext?.get(Job)
         try {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             mediaProjection = mpm.getMediaProjection(resultCode, data)
@@ -228,7 +231,8 @@ class OverlayService : Service() {
         imageReader = null
         try { mediaProjection?.stop() } catch (_: Exception) {}
         mediaProjection = null
-        try { ocrScope?.coroutineContext?.cancel() } catch (_: Exception) {}
+        try { ocrJob?.cancel() } catch (_: Exception) {}
+        ocrJob = null
         ocrScope = null
         try { recognizer?.close() } catch (_: Exception) {}
         recognizer = null
