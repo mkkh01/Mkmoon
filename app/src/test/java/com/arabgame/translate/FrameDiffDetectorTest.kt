@@ -50,4 +50,26 @@ class FrameDiffDetectorTest {
         val res = FrameDiffDetector.compare(base, after, listOf(overlayRect))
         assertEquals(FrameChangeKind.SCENE_CHANGE, res.kind)
     }
+
+    @Test
+    fun changeInsideMaskDetectedWhenEnabledForTranslucentOverlay() {
+        val baseColor = 0xFF181818.toInt()
+        val shiftedColor = 0xFF383838.toInt()
+        val overlayRect = OcrRect(left = 100, top = 900, right = 980, bottom = 1350)
+
+        val before = FrameDiffDetector.sampleSignature(1080, 2340) { _, _ -> baseColor }
+        val after = FrameDiffDetector.sampleSignature(1080, 2340) { x, y ->
+            if (x in overlayRect.left..overlayRect.right && y in overlayRect.top..overlayRect.bottom) {
+                shiftedColor
+            } else {
+                baseColor
+            }
+        }
+
+        val ignored = FrameDiffDetector.compare(before, after, listOf(overlayRect), detectInsideMaskChange = false)
+        assertEquals(FrameChangeKind.UNCHANGED, ignored.kind)
+
+        val detected = FrameDiffDetector.compare(before, after, listOf(overlayRect), detectInsideMaskChange = true)
+        assertEquals(FrameChangeKind.PARTIAL_CHANGE, detected.kind)
+    }
 }

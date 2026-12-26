@@ -24,6 +24,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Choreographer
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.IntentCompat
@@ -38,11 +39,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 enum class ServiceState {
     STOPPED,
@@ -63,9 +63,17 @@ data class ServiceStatusSnapshot(
 )
 
 /**
- * الخدمة الأساسية لالتقاط الشاشة واكتشاف النصوص وترجمتها وعرضها كـ Overlay فوري:
- * MediaProjection → VirtualDisplay → ImageReader (خيط واحد آمن) → FrameDiffDetector
- * → ML Kit OCR → TextDetector → TranslationCache / Translator → ArabicOverlayManager
+ * الخدمة الأساسية لالتقاط الشاشة واكتشاف النصوص وترجمتها وعرضها فوراً.
+ *
+ * تحسينات الإصدار 2.2 لإصلاح عدم تفاعل التطبيق مع تغيّر الشاشة وضعف الترجمة:
+ * - مقارنة Frame-to-Frame متسقة (إطار مع النوافذ مقابل إطار مع النوافذ) لتفادي الإشارات الكاذبة
+ *   وكشف الضغطات وتغير النصوص فوراً حتى داخل مناطق الحوارات الشفافة.
+ * - مزامنة إخفاء النوافذ اللحظي عبر Choreographer (دورتا vsync) + drained frames قبل التقاط إطار نظيف.
+ * - حفظ latestVisibleKeys لمنع ظهور ترجمات قديمة متأخرة بعد تغير الشاشة.
+ * - إزالة النوافذ القديمة فوراً عند خلو الإطار النظيف من النصوص.
+ * - حفظ pendingRescan عند وصول تغير أثناء انشغال OCR.
+ * - إرسال جميع النصوص الجديدة دفعة واحدة (Batch) لتسريع الترجمة ومنع HTTP 429.
+ * - رفع MAX_OCR_LONG_SIDE إلى 2400 للحفاظ على حدة النصوص الصغيرة على شاشة Samsung A34.
  */
 class OverlayService : Service() {
 
@@ -82,22 +90,27 @@ class OverlayService : Service() {
 
     private var serviceScope: CoroutineScope? = null
     private var serviceJob: Job? = null
-    private val translationSemaphore = Semaphore(3)
     private var recognizer: TextRecognizer? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ocrBusy = AtomicBoolean(false)
+    private val pendingRescan = AtomicBoolean(false)
     private val cleanCapturePending = AtomicBoolean(false)
+    private val cleanReadyAtMs = AtomicLong(Long.MAX_VALUE)
     private val forceRefreshRequested = AtomicBoolean(false)
-    private val consecutiveEmptyFrames = AtomicInteger(0)
+    private val awaitingPostRestoreBaseline = AtomicBoolean(false)
+    private val postRestoreReadyAtMs = AtomicLong(0L)
     private val totalTranslatedCount = AtomicInteger(0)
     private val totalCacheHits = AtomicInteger(0)
 
     private var lastCaptureAttemptMs = 0L
     private var lastNotificationPushMs = 0L
     private var lastCleanCaptureMs = 0L
-    private var lastFrameSignature: FrameSignature? = null
+    private var lastObservedSignature: FrameSignature? = null
     private var cleanRestoreRunnable: Runnable? = null
+
+    private val visibleKeysLock = Any()
+    private var latestVisibleKeys: Set<String> = emptySet()
 
     private val pendingLock = Any()
     private val pendingTranslations = HashMap<String, Long>()
@@ -107,8 +120,7 @@ class OverlayService : Service() {
         mainHandler.post {
             try {
                 ArabicOverlayManager.applySettingsToActiveOverlays()
-                // إذا غيّر المستخدم اللغة، نفرّغ التوقيع ونطلب تحديثاً نظيفاً فوراً
-                lastFrameSignature = null
+                lastObservedSignature = null
                 forceRefreshRequested.set(true)
                 Translator.ensureModel(TranslatorSettings.sourceLang, TranslatorSettings.targetLang)
             } catch (_: Exception) {}
@@ -125,15 +137,17 @@ class OverlayService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "data"
 
-        private const val MAX_OCR_LONG_SIDE = 1600
-        private const val IN_FLIGHT_TIMEOUT_MS = 18_000L
-        private const val FAIL_RETRY_COOLDOWN_MS = 15_000L
-        private const val EMPTY_FRAMES_BEFORE_CLEAR = 2
-        private const val CLEAN_PULSE_DELAY_MS = 55L
-        private const val CLEAN_PULSE_SAFETY_MS = 280L
+        private const val MAX_OCR_LONG_SIDE = 2400
+        private const val IN_FLIGHT_TIMEOUT_MS = 15_000L
+        private const val FAIL_RETRY_COOLDOWN_MS = 6_000L
+        private const val CLEAN_PULSE_SAFETY_MS = 650L
+        private const val CLEAN_PULSE_COOLDOWN_MS = 450L
+        private const val POST_RESTORE_SETTLE_MS = 140L
 
         @Volatile var isRunning: Boolean = false
             private set
+
+        @Volatile private var activeInstance: OverlayService? = null
 
         @Volatile var currentStatus: ServiceStatusSnapshot =
             ServiceStatusSnapshot(ServiceState.STOPPED, "الخدمة متوقفة")
@@ -149,6 +163,15 @@ class OverlayService : Service() {
             statusListeners.remove(listener)
         }
 
+        /**
+         * إشعار اختياري من خدمة إمكانية الوصول عند حدوث ضغطة أو تغير نافذة لتسريع التفاعل.
+         */
+        fun notifyScreenInteraction() {
+            val svc = activeInstance ?: return
+            if (!isRunning) return
+            svc.triggerFastRescan()
+        }
+
         private fun emitStatus(snapshot: ServiceStatusSnapshot) {
             currentStatus = snapshot
             for (l in statusListeners) {
@@ -159,6 +182,7 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         TranslatorSettings.init(this)
         TranslationCache.init(this)
         ArabicOverlayManager.init(this)
@@ -174,8 +198,7 @@ class OverlayService : Service() {
             }
             ACTION_REFRESH -> {
                 if (isRunning) {
-                    lastFrameSignature = null
-                    forceRefreshRequested.set(true)
+                    triggerFastRescan()
                     publishStatus(ServiceState.RUNNING, "جاري تحديث الترجمة على الشاشة...")
                 }
                 return START_NOT_STICKY
@@ -185,7 +208,6 @@ class OverlayService : Service() {
         val data = intent?.let { IntentCompat.getParcelableExtra(it, EXTRA_DATA, Intent::class.java) }
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
         if (data == null) {
-            // على Android 14+ لا يجوز استدعاء startForeground(mediaProjection) دون إذن جديد صالح
             Log.w(TAG, "onStartCommand called without MediaProjection consent intent")
             publishStatus(
                 ServiceState.ERROR,
@@ -241,7 +263,17 @@ class OverlayService : Service() {
             } catch (e: Exception) {
                 Log.w(TAG, "Resize after rotation failed: ${e.message}")
             }
-        }, 180L)
+        }, 160L)
+    }
+
+    private fun triggerFastRescan() {
+        lastObservedSignature = null
+        forceRefreshRequested.set(true)
+        if (ocrBusy.get()) {
+            pendingRescan.set(true)
+        } else {
+            lastCaptureAttemptMs = 0L
+        }
     }
 
     // ---------- MediaProjection & Capture ----------
@@ -249,19 +281,21 @@ class OverlayService : Service() {
     private fun startCapture(resultCode: Int, data: Intent) {
         totalTranslatedCount.set(0)
         totalCacheHits.set(0)
-        consecutiveEmptyFrames.set(0)
-        lastFrameSignature = null
+        lastObservedSignature = null
         lastCaptureAttemptMs = 0L
         lastCleanCaptureMs = 0L
         forceRefreshRequested.set(true)
+        pendingRescan.set(false)
         ocrBusy.set(false)
         cleanCapturePending.set(false)
+        cleanReadyAtMs.set(Long.MAX_VALUE)
+        awaitingPostRestoreBaseline.set(false)
+        synchronized(visibleKeysLock) { latestVisibleKeys = emptySet() }
 
         val job = SupervisorJob()
         serviceJob = job
         serviceScope = CoroutineScope(job + Dispatchers.IO)
 
-        // بدء تحميل نموذج ML Kit المحلي في الخلفية دون تعطيل الالتقاط
         Translator.ensureModel(TranslatorSettings.sourceLang, TranslatorSettings.targetLang)
 
         try {
@@ -278,8 +312,6 @@ class OverlayService : Service() {
             }
             mediaProjection = projection
 
-            // **إصلاح حرج لـ Android 14+ (Samsung A34):**
-            // يجب تسجيل MediaProjection.Callback قبل استدعاء createVirtualDisplay()
             val callback = object : MediaProjection.Callback() {
                 override fun onStop() {
                     Log.i(TAG, "MediaProjection stopped by system/user")
@@ -327,14 +359,13 @@ class OverlayService : Service() {
             virtualDisplay = vd
             isRunning = true
 
-            // إلغاء أي نوافذ Accessibility قديمة لتجنب التضارب
             mainHandler.post { ArabicOverlayManager.removeBySource(ArabicOverlayManager.SOURCE_ACC) }
 
             publishStatus(
                 ServiceState.RUNNING,
                 "تعمل الآن (${captureWidth}×${captureHeight}) — افتح اللعبة أو أي تطبيق"
             )
-            Log.i(TAG, "Capture started successfully: ${captureWidth}x${captureHeight} @${captureDensity}dpi")
+            Log.i(TAG, "Capture started: ${captureWidth}x${captureHeight} @${captureDensity}dpi")
         } catch (e: Exception) {
             Log.e(TAG, "startCapture failed: ${e.message}", e)
             publishStatus(
@@ -369,8 +400,9 @@ class OverlayService : Service() {
         captureWidth = newW
         captureHeight = newH
         captureDensity = newD
-        lastFrameSignature = null
+        lastObservedSignature = null
         forceRefreshRequested.set(true)
+        synchronized(visibleKeysLock) { latestVisibleKeys = emptySet() }
 
         mainHandler.post { ArabicOverlayManager.removeBySource(ArabicOverlayManager.SOURCE_OCR) }
 
@@ -386,13 +418,56 @@ class OverlayService : Service() {
         }
 
         val now = System.currentTimeMillis()
-        val isCleanCapture = cleanCapturePending.get()
-        val minInterval = if (isCleanCapture) 0L else TranslatorSettings.captureIntervalMs
-        if (!forceRefreshRequested.get() && now - lastCaptureAttemptMs < minInterval) {
+
+        // 1) حالة انتظار إطار نظيف بعد إخفاء النوافذ لحظياً
+        if (cleanCapturePending.get()) {
+            val readyAt = cleanReadyAtMs.get()
+            if (now < readyAt) {
+                // تجاهل الإطارات القديمة الملتقطة قبل إخفاء النوافذ
+                drainReader(reader)
+                return
+            }
+            if (ocrBusy.get()) {
+                drainReader(reader)
+                return
+            }
+            val cleanImage = safeAcquireLatest(reader) ?: return
+            val cleanBitmap = try {
+                imageToBitmap(cleanImage, captureWidth, captureHeight)
+            } finally {
+                try { cleanImage.close() } catch (_: Exception) {}
+            } ?: return
+
+            cleanCapturePending.set(false)
+            cleanReadyAtMs.set(Long.MAX_VALUE)
+            restoreOverlaysAndArmBaseline()
+            lastCleanCaptureMs = now
+            lastCaptureAttemptMs = now
+            runOcrOnBitmap(cleanBitmap)
+            return
+        }
+
+        // 2) حالة التقاط خط الأساس (DIRTY baseline) بعد إعادة إظهار النوافذ حتى تكون المقارنة التالية متطابقة
+        if (awaitingPostRestoreBaseline.get() && now >= postRestoreReadyAtMs.get()) {
+            val baseImg = safeAcquireLatest(reader) ?: return
+            val baseBitmap = try {
+                imageToBitmap(baseImg, captureWidth, captureHeight)
+            } finally {
+                try { baseImg.close() } catch (_: Exception) {}
+            } ?: return
+            lastObservedSignature = computeSignature(baseBitmap)
+            baseBitmap.recycle()
+            awaitingPostRestoreBaseline.set(false)
+            return
+        }
+
+        val minInterval = TranslatorSettings.captureIntervalMs
+        if (!forceRefreshRequested.get() && !pendingRescan.get() && now - lastCaptureAttemptMs < minInterval) {
             drainReader(reader)
             return
         }
         if (ocrBusy.get()) {
+            // لا نضيع حدث التغير — نسجل pendingRescan ليُنفذ فور انتهاء OCR الحالي
             drainReader(reader)
             return
         }
@@ -405,13 +480,7 @@ class OverlayService : Service() {
             return
         }
 
-        val image = try {
-            reader.acquireLatestImage()
-        } catch (e: Exception) {
-            Log.w(TAG, "acquireLatestImage error: ${e.message}")
-            null
-        } ?: return
-
+        val image = safeAcquireLatest(reader) ?: return
         val bitmap = try {
             imageToBitmap(image, captureWidth, captureHeight)
         } finally {
@@ -420,73 +489,98 @@ class OverlayService : Service() {
 
         lastCaptureAttemptMs = now
 
-        if (isCleanCapture) {
-            // حصلنا على إطار نظيف بعد إخفاء النوافذ لحظياً → نُعيد إظهار النوافذ فوراً
-            cleanCapturePending.set(false)
-            restoreOverlaysImmediately()
-            lastCleanCaptureMs = now
-            lastFrameSignature = computeSignature(bitmap)
-            runOcrOnBitmap(bitmap)
-            return
-        }
-
-        val force = forceRefreshRequested.getAndSet(false)
+        val force = forceRefreshRequested.getAndSet(false) || pendingRescan.getAndSet(false)
         val sig = computeSignature(bitmap)
-        val activeOverlayRects = if (TranslatorSettings.placement == OverlayPlacement.OVER) {
+        val hasOverlays = ArabicOverlayManager.sizeBySource(ArabicOverlayManager.SOURCE_OCR) > 0
+        val overlayRects = if (TranslatorSettings.placement == OverlayPlacement.OVER && hasOverlays) {
             ArabicOverlayManager.getActiveRects()
         } else {
             emptyList()
         }
+
+        // مقارنة الإطار الحالي بآخر إطار مرجعي بنفس حالة النوافذ (DIRTY vs DIRTY)
+        // مع السماح بكشف التغير الواضح داخل النوافذ الشفافة عند تبدّل نص في نفس المكان
         val diff = if (force) {
             FrameDiffResult(FrameChangeKind.SCENE_CHANGE, 1f, 255f, sig.pixels.size)
         } else {
-            FrameDiffDetector.compare(lastFrameSignature, sig, activeOverlayRects)
+            FrameDiffDetector.compare(
+                previous = lastObservedSignature,
+                current = sig,
+                maskedRects = overlayRects,
+                detectInsideMaskChange = (TranslatorSettings.placement == OverlayPlacement.OVER && hasOverlays)
+            )
         }
 
-        // إذا لم يتغير المحتوى خارج مناطق الترجمة، نتخطى OCR تماماً للحفاظ على الأداء والبطارية
         if (diff.kind == FrameChangeKind.UNCHANGED) {
             bitmap.recycle()
             return
         }
 
-        // إذا كنا في وضع التغطية المباشرة (OVER) وتوجد نوافذ نشطة،
-        // نلتقط إطاراً نظيفاً لحظياً حتى لا يقرأ OCR نص الترجمة العربية فوق النص الأصلي
-        val hasOverlays = ArabicOverlayManager.sizeBySource(ArabicOverlayManager.SOURCE_OCR) > 0
+        // حفظ التوقيع الجديد فوراً حتى نتابع أي تغير لاحق بسلاسة
+        lastObservedSignature = sig
+
+        // في وضع OVER ومع وجود نوافذ نشطة: نلتقط إطاراً نظيفاً حقيقياً (بعد دورتي vsync)
+        // حتى لا يقرأ OCR الترجمة العربية فوق النص الأصلي
         if (TranslatorSettings.placement == OverlayPlacement.OVER &&
             hasOverlays &&
-            (force || now - lastCleanCaptureMs >= 950L)
+            (force || now - lastCleanCaptureMs >= CLEAN_PULSE_COOLDOWN_MS)
         ) {
             bitmap.recycle()
             requestCleanCapturePulse()
             return
         }
 
-        lastFrameSignature = sig
         runOcrOnBitmap(bitmap)
     }
 
     private fun requestCleanCapturePulse() {
         if (!cleanCapturePending.compareAndSet(false, true)) return
-        // إخفاء لحظي بدون إعادة تخطيط، مع مؤقت أمان لإعادة الإظهار حتى لو توقف الإرسال
+        cleanReadyAtMs.set(Long.MAX_VALUE)
         mainHandler.post {
-            ArabicOverlayManager.setHiddenForCapture(true)
-            cleanRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
-            val safety = Runnable {
+            try {
+                ArabicOverlayManager.setHiddenForCapture(true)
+                // انتظار دورتي vsync لضمان أن SurfaceFlinger رسم الإطار فعلاً دون نوافذ
+                Choreographer.getInstance().postFrameCallback {
+                    Choreographer.getInstance().postFrameCallback {
+                        if (cleanCapturePending.get()) {
+                            cleanReadyAtMs.set(System.currentTimeMillis() + 28L)
+                        }
+                    }
+                }
+                cleanRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+                val safety = Runnable {
+                    if (cleanCapturePending.compareAndSet(true, false)) {
+                        cleanReadyAtMs.set(Long.MAX_VALUE)
+                        restoreOverlaysAndArmBaseline()
+                        Log.w(TAG, "Clean capture pulse timed out — overlays restored")
+                    }
+                }
+                cleanRestoreRunnable = safety
+                mainHandler.postDelayed(safety, CLEAN_PULSE_SAFETY_MS)
+            } catch (_: Exception) {
                 cleanCapturePending.set(false)
+                cleanReadyAtMs.set(Long.MAX_VALUE)
                 ArabicOverlayManager.setHiddenForCapture(false)
             }
-            cleanRestoreRunnable = safety
-            mainHandler.postDelayed(safety, CLEAN_PULSE_SAFETY_MS)
         }
-        // تأخير بسيط ليُنتج الـ compositor إطاراً نظيفاً
-        lastCaptureAttemptMs = System.currentTimeMillis() - TranslatorSettings.captureIntervalMs + CLEAN_PULSE_DELAY_MS
     }
 
-    private fun restoreOverlaysImmediately() {
+    private fun restoreOverlaysAndArmBaseline() {
         mainHandler.post {
             cleanRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
             cleanRestoreRunnable = null
             ArabicOverlayManager.setHiddenForCapture(false)
+            postRestoreReadyAtMs.set(System.currentTimeMillis() + POST_RESTORE_SETTLE_MS)
+            awaitingPostRestoreBaseline.set(true)
+        }
+    }
+
+    private fun safeAcquireLatest(reader: ImageReader): Image? {
+        return try {
+            reader.acquireLatestImage()
+        } catch (e: Exception) {
+            Log.w(TAG, "acquireLatestImage error: ${e.message}")
+            null
         }
     }
 
@@ -505,6 +599,7 @@ class OverlayService : Service() {
     private fun runOcrOnBitmap(rawBitmap: Bitmap) {
         if (!ocrBusy.compareAndSet(false, true)) {
             rawBitmap.recycle()
+            pendingRescan.set(true)
             return
         }
 
@@ -575,31 +670,32 @@ class OverlayService : Service() {
 
         val srcLang = TranslatorSettings.sourceLang
         val dstLang = TranslatorSettings.targetLang
+        val engineMode = TranslatorSettings.engineMode
 
         val lines = TextDetector.detect(visionText, ocrW, ocrH, screenW, screenH)
         val blocks = TextDetector.groupLines(lines)
             .filter { TextDetector.isRelevantGameText(it, dstLang) }
 
         if (blocks.isEmpty()) {
-            val empties = consecutiveEmptyFrames.incrementAndGet()
-            // إزالة الترجمات القديمة فعلاً عندما يختفي النص الأصلي (بعد إطارين متتاليين لتجنب الوميض)
-            if (empties >= EMPTY_FRAMES_BEFORE_CLEAR) {
-                ArabicOverlayManager.retainOcr(emptySet())
-            }
+            // **إصلاح رئيسي:** عند خلو الإطار النظيف من النصوص نزيل النوافذ القديمة فوراً
+            // بدلاً من انتظار إطار آخر قد لا يأتي أبداً على شاشة ثابتة!
+            synchronized(visibleKeysLock) { latestVisibleKeys = emptySet() }
+            ArabicOverlayManager.retainOcr(emptySet())
+            postRestoreReadyAtMs.set(System.currentTimeMillis() + POST_RESTORE_SETTLE_MS)
+            awaitingPostRestoreBaseline.set(true)
             publishStatus(
                 ServiceState.RUNNING,
-                "جاري المراقبة — لا توجد نصوص جديدة",
+                "جاري المراقبة — لا توجد نصوص أجنبية على الشاشة",
                 detectedBlocks = 0,
-                activeOverlays = ArabicOverlayManager.sizeBySource(ArabicOverlayManager.SOURCE_OCR)
+                activeOverlays = 0
             )
             return
         }
 
-        consecutiveEmptyFrames.set(0)
         val currentKeys = HashSet<String>(blocks.size)
+        val toTranslate = ArrayList<OverlayBlock>()
         var frameCacheHits = 0
         var frameInFlight = 0
-        var frameDispatched = 0
 
         for (block in blocks) {
             currentKeys.add(block.key)
@@ -611,15 +707,23 @@ class OverlayService : Service() {
             } else if (isRequestInFlight(block.key)) {
                 frameInFlight++
             } else if (!isInFailureCooldown(block.key)) {
-                frameDispatched++
-                dispatchTranslation(block, srcLang, dstLang)
+                toTranslate.add(block)
             }
         }
 
+        synchronized(visibleKeysLock) { latestVisibleKeys = currentKeys }
         ArabicOverlayManager.retainOcr(currentKeys)
 
-        val msg = if (frameDispatched > 0 || frameInFlight > 0) {
-            "OCR: ${blocks.size} نص | ترجمة: ${frameDispatched + frameInFlight} | كاش: $frameCacheHits"
+        if (toTranslate.isNotEmpty()) {
+            dispatchBatchTranslation(toTranslate, srcLang, dstLang, engineMode)
+        } else {
+            // إعادة ضبط خط الأساس بعد تحديث النوافذ من الكاش
+            postRestoreReadyAtMs.set(System.currentTimeMillis() + POST_RESTORE_SETTLE_MS)
+            awaitingPostRestoreBaseline.set(true)
+        }
+
+        val msg = if (toTranslate.isNotEmpty() || frameInFlight > 0) {
+            "OCR: ${blocks.size} نص | ترجمة: ${toTranslate.size + frameInFlight} | كاش: $frameCacheHits"
         } else {
             "مترجم: ${blocks.size} نص على الشاشة (كاش: $frameCacheHits)"
         }
@@ -631,64 +735,92 @@ class OverlayService : Service() {
         )
     }
 
-    private fun dispatchTranslation(block: OverlayBlock, srcLang: String, dstLang: String) {
-        val key = block.key
+    private fun dispatchBatchTranslation(
+        blocks: List<OverlayBlock>,
+        srcLang: String,
+        dstLang: String,
+        engineMode: EngineMode
+    ) {
         val scope = serviceScope ?: return
+        val now = System.currentTimeMillis()
         synchronized(pendingLock) {
-            pendingTranslations[key] = System.currentTimeMillis()
+            for (b in blocks) {
+                pendingTranslations[b.key] = now
+            }
         }
 
         scope.launch {
             try {
-                val result = translationSemaphore.withPermit {
-                    Translator.translateDetailed(block.text, srcLang, dstLang)
-                }
+                val texts = blocks.map { it.text }
+                val batchResults = Translator.translateBatch(texts, srcLang, dstLang, engineMode)
                 if (!isRunning) return@launch
 
-                if (result.isSuccess) {
-                    val translated = result.translatedText!!
-                    TranslationCache.put(srcLang, dstLang, block.text, translated)
-                    totalTranslatedCount.incrementAndGet()
-                    synchronized(pendingLock) { failedCooldowns.remove(key) }
-                    TranslatorSettings.recordHistory(
-                        sourceText = block.text,
-                        translatedText = translated,
-                        sourceLang = srcLang,
-                        targetLang = dstLang,
-                        engine = result.engine
-                    )
-                    mainHandler.post {
-                        if (isRunning) {
-                            ArabicOverlayManager.setBlock(block, translated)
-                            publishStatus(
-                                ServiceState.RUNNING,
-                                "تمت الترجمة عبر ${result.engine}",
-                                activeOverlays = ArabicOverlayManager.sizeBySource(ArabicOverlayManager.SOURCE_OCR),
-                                lastEngine = result.engine
-                            )
+                var lastSuccessEngine: String? = null
+                var lastErr: String? = null
+                val toShow = ArrayList<Pair<OverlayBlock, String>>()
+
+                for (block in blocks) {
+                    val res = batchResults[block.text]
+                    if (res != null && res.isSuccess) {
+                        val translated = res.translatedText!!
+                        TranslationCache.put(srcLang, dstLang, block.text, translated)
+                        totalTranslatedCount.incrementAndGet()
+                        synchronized(pendingLock) { failedCooldowns.remove(block.key) }
+                        lastSuccessEngine = res.engine
+                        TranslatorSettings.recordHistory(
+                            sourceText = block.text,
+                            translatedText = translated,
+                            sourceLang = srcLang,
+                            targetLang = dstLang,
+                            engine = res.engine
+                        )
+                        toShow.add(block to translated)
+                    } else {
+                        synchronized(pendingLock) {
+                            failedCooldowns[block.key] = System.currentTimeMillis()
                         }
-                    }
-                } else {
-                    synchronized(pendingLock) {
-                        failedCooldowns[key] = System.currentTimeMillis()
-                    }
-                    Log.w(TAG, "Translation failed for '${block.text.take(40)}': ${result.error}")
-                    mainHandler.post {
-                        if (isRunning) {
-                            publishStatus(
-                                ServiceState.RUNNING,
-                                "تعذّرت ترجمة نص: ${result.error ?: "خطأ شبكة"}",
-                                activeOverlays = ArabicOverlayManager.sizeBySource(ArabicOverlayManager.SOURCE_OCR),
-                                lastError = result.error
-                            )
-                        }
+                        lastErr = res?.error ?: "فشلت الترجمة"
+                        Log.w(TAG, "Failed '${block.text.take(40)}': $lastErr")
                     }
                 }
+
+                mainHandler.post {
+                    if (!isRunning) return@post
+                    val currentVisible = synchronized(visibleKeysLock) { latestVisibleKeys }
+                    var shownAny = false
+                    for ((block, translated) in toShow) {
+                        // **إصلاح رئيسي:** عدم إظهار ترجمة متأخرة لنص اختفى بالفعل من الشاشة!
+                        if (block.key in currentVisible) {
+                            ArabicOverlayManager.setBlock(block, translated)
+                            shownAny = true
+                        }
+                    }
+                    if (shownAny) {
+                        postRestoreReadyAtMs.set(System.currentTimeMillis() + POST_RESTORE_SETTLE_MS)
+                        awaitingPostRestoreBaseline.set(true)
+                    }
+                    publishStatus(
+                        ServiceState.RUNNING,
+                        if (lastSuccessEngine != null) {
+                            "تمت ترجمة ${toShow.size} نص عبر $lastSuccessEngine"
+                        } else {
+                            "تعذّرت ترجمة بعض النصوص: ${lastErr ?: "خطأ شبكة"}"
+                        },
+                        activeOverlays = ArabicOverlayManager.sizeBySource(ArabicOverlayManager.SOURCE_OCR),
+                        lastEngine = lastSuccessEngine ?: currentStatus.lastEngine,
+                        lastError = if (lastSuccessEngine == null) lastErr else null
+                    )
+                }
             } catch (e: Exception) {
-                synchronized(pendingLock) { failedCooldowns[key] = System.currentTimeMillis() }
-                Log.e(TAG, "dispatchTranslation exception: ${e.message}")
+                synchronized(pendingLock) {
+                    val ts = System.currentTimeMillis()
+                    for (b in blocks) failedCooldowns[b.key] = ts
+                }
+                Log.e(TAG, "dispatchBatchTranslation error: ${e.message}")
             } finally {
-                synchronized(pendingLock) { pendingTranslations.remove(key) }
+                synchronized(pendingLock) {
+                    for (b in blocks) pendingTranslations.remove(b.key)
+                }
             }
         }
     }
@@ -767,8 +899,7 @@ class OverlayService : Service() {
             } else {
                 padded = Bitmap.createBitmap(fullWidth, height, Bitmap.Config.ARGB_8888)
                 padded.copyPixelsFromBuffer(buffer)
-                val cropped = Bitmap.createBitmap(padded, 0, 0, width, height)
-                cropped
+                Bitmap.createBitmap(padded, 0, 0, width, height)
             }
         } catch (e: Exception) {
             Log.e(TAG, "imageToBitmap failed: ${e.message}")
@@ -781,9 +912,13 @@ class OverlayService : Service() {
     private fun stopCapture() {
         isRunning = false
         ocrBusy.set(false)
+        pendingRescan.set(false)
         cleanCapturePending.set(false)
+        cleanReadyAtMs.set(Long.MAX_VALUE)
+        awaitingPostRestoreBaseline.set(false)
         cleanRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
         cleanRestoreRunnable = null
+        synchronized(visibleKeysLock) { latestVisibleKeys = emptySet() }
 
         try { virtualDisplay?.release() } catch (_: Exception) {}
         virtualDisplay = null
@@ -917,6 +1052,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         TranslatorSettings.removeSettingsListener(settingsListener)
         stopCapture()
         ArabicOverlayManager.removeAll()

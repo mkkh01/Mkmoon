@@ -14,6 +14,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
@@ -35,18 +36,20 @@ data class TranslationResult(
 
 /**
  * محرك الترجمة متعدد المصادر (مجاني بدون APIs مدفوعة):
- * 1) ML Kit On-Device Translation (أولوية قصوى: سريع، مجاني، بدون إنترنت بعد التحميل، خصوصية كاملة).
- * 2) Google Translate web endpoint (احتياطي مجاني يعطي ترجمة عربية طبيعية جداً للألعاب).
- * 3) MyMemory API (احتياطي ثانٍ مجاني مع فحص صارم لحالة الاستجابة وفك ترميز HTML entities).
- *
- * ملاحظة: لا يتم إرسال أي صورة شاشة لأي خادم — النص المستخرج فقط عند استخدام المحرك الاحتياطي.
+ * - في الوضع الذكي الافتراضي (ONLINE_FIRST):
+ *   1) Google Translate `gtx` (يدعم الدفعات Batch — جودة عربية طبيعية وسريعة جداً).
+ *   2) MyMemory API (احتياطي مجاني مع تحقق صارم من responseStatus == 200).
+ *   3) ML Kit On-Device (احتياطي مجاني دون إنترنت بعد التحميل).
+ * - في وضع أوفلاين (OFFLINE_ONLY):
+ *   ML Kit On-Device فقط (خصوصية كاملة بدون إرسال نصوص للإنترنت).
  */
 object Translator {
 
     private const val TAG = "Translator"
-    private const val CONNECT_TIMEOUT_MS = 7000
-    private const val READ_TIMEOUT_MS = 9000
+    private const val CONNECT_TIMEOUT_MS = 6500
+    private const val READ_TIMEOUT_MS = 8500
     private const val MAX_CHARS = 1500
+    private const val MAX_BATCH_CHARS = 2400
     private const val MLKIT_RETRY_COOLDOWN_MS = 30_000L
 
     private val clientLock = Any()
@@ -80,8 +83,37 @@ object Translator {
     }
 
     /**
+     * معالجة النص قبل إرساله للترجمة لتحسين جودة ترجمة كلمات الألعاب:
+     * - تحويل النصوص المكتوبة كلها بأحرف كبيرة (ALL CAPS) مثل "PLAY" / "TAP TO START" / "SETTINGS"
+     *   إلى صيغة طبيعية ("Play" / "Tap to start" / "Settings") لأن محركات الترجمة تترك ALL-CAPS أحياناً بلا ترجمة.
+     * - إزالة الرموز والزخارف الطرفية التي يضيفها OCR من حواف الأزرار.
+     */
+    internal fun preprocessForTranslation(raw: String): String {
+        var s = raw
+            .replace(Regex("[\\r\\n\\t]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        // إزالة رموز زخرفية شائعة حول أزرار الألعاب فقط من البداية/النهاية
+        s = s.trim(' ', '•', '·', '|', '►', '▸', '◄', '◂', '»', '«', '›', '‹', '>', '<', '_')
+        if (s.isEmpty()) return raw.trim()
+
+        val letters = s.filter { it.isLetter() }
+        if (letters.length >= 2 && letters.all { it.isUpperCase() }) {
+            val lower = s.lowercase(Locale.ROOT)
+            // أول حرف كبير فقط إذا كان أكثر من كلمة أو كلمة واحدة طويلة
+            s = if (lower.length == 2 && lower == "ok") {
+                "ok"
+            } else {
+                lower.replaceFirstChar { ch ->
+                    if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
+                }
+            }
+        }
+        return s
+    }
+
+    /**
      * بدء تحميل نموذج ML Kit المحلي لزوج اللغات المحدد في الخلفية.
-     * يعيد المحاولة تلقائياً بعد انتهاء فترة التهدئة إذا فشل التحميل مؤقتاً (انقطاع شبكة مثلاً).
      */
     fun ensureModel(
         sourceLang: String = TranslatorSettings.sourceLang,
@@ -109,7 +141,7 @@ object Translator {
             }
             client = getOrCreateClientLocked(sourceLang, targetLang)
             if (client == null) return
-            updateModelState(ModelState.DOWNLOADING, "جاري تجهيز نموذج الترجمة المحلي ($sourceLang ← $targetLang)...")
+            updateModelState(ModelState.DOWNLOADING, "جاري تجهيز نموذج ML Kit الاحتياطي ($sourceLang ← $targetLang)...")
         }
 
         try {
@@ -130,7 +162,7 @@ object Translator {
                             lastModelFailMs = System.currentTimeMillis()
                             updateModelState(
                                 ModelState.UNAVAILABLE,
-                                "تعذّر تحميل النموذج المحلي (${e.message ?: "خطأ شبكة"}) — سيُستخدم المحرك البديل"
+                                "تعذّر تحميل النموذج المحلي (${e.message ?: "خطأ شبكة"})"
                             )
                         }
                     }
@@ -198,72 +230,146 @@ object Translator {
     }
 
     /**
-     * ترجمة النص مع إرجاع اسم المحرك والخطأ الحقيقي إن حدث.
-     * يُستدعى من خيط خلفية فقط (IO).
+     * ترجمة دفعة من النصوص دفعة واحدة في طلب HTTP واحد عبر Google gtx لتقليل التأخير وHTTP 429،
+     * ثم ترجمة أي عنصر متبقٍ/فاشل بالمسار الفردي (MyMemory → ML Kit).
+     */
+    fun translateBatch(
+        texts: List<String>,
+        sourceLang: String = TranslatorSettings.sourceLang,
+        targetLang: String = TranslatorSettings.targetLang,
+        engineMode: EngineMode = TranslatorSettings.engineMode
+    ): Map<String, TranslationResult> {
+        if (texts.isEmpty()) return emptyMap()
+        val unique = texts.distinct()
+        val results = LinkedHashMap<String, TranslationResult>(unique.size)
+
+        if (sourceLang.equals(targetLang, ignoreCase = true)) {
+            unique.forEach { results[it] = TranslationResult(null, "None", "لغة المصدر مطابقة للهدف") }
+            return results
+        }
+
+        val cleanedMap = unique.associateWith { preprocessForTranslation(it) }
+
+        if (engineMode == EngineMode.ONLINE_FIRST) {
+            // تقسيم إلى مجموعات بحيث لا يتجاوز طول الطلب الحد الآمن
+            val chunks = ArrayList<MutableList<String>>()
+            var currentChunk = ArrayList<String>()
+            var currentLen = 0
+            for (orig in unique) {
+                val c = (cleanedMap[orig] ?: orig).take(MAX_CHARS)
+                if (c.isBlank()) continue
+                if (currentChunk.isNotEmpty() && currentLen + c.length + 1 > MAX_BATCH_CHARS) {
+                    chunks.add(currentChunk)
+                    currentChunk = ArrayList()
+                    currentLen = 0
+                }
+                currentChunk.add(orig)
+                currentLen += c.length + 1
+            }
+            if (currentChunk.isNotEmpty()) chunks.add(currentChunk)
+
+            for (chunk in chunks) {
+                if (chunk.size >= 2) {
+                    val prepared = chunk.map { (cleanedMap[it] ?: it).take(MAX_CHARS) }
+                    val batchOut = translateGoogleGtxBatch(prepared, sourceLang, targetLang)
+                    if (batchOut != null && batchOut.size == chunk.size) {
+                        for (i in chunk.indices) {
+                            val orig = chunk[i]
+                            val cand = batchOut[i].trim()
+                            if (cand.isNotBlank() && !isSameMeaninglessEcho(orig, cand)) {
+                                results[orig] = TranslationResult(cand, "Google")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ترجمة أي عنصر لم يُترجم في الدفعة أو في وضع الأوفلاين
+        for (orig in unique) {
+            if (results[orig]?.isSuccess == true) continue
+            results[orig] = translateDetailed(orig, sourceLang, targetLang, engineMode)
+        }
+        return results
+    }
+
+    /**
+     * ترجمة نص واحد مع إرجاع اسم المحرك والخطأ الحقيقي إن حدث.
      */
     fun translateDetailed(
         text: String,
         sourceLang: String = TranslatorSettings.sourceLang,
-        targetLang: String = TranslatorSettings.targetLang
+        targetLang: String = TranslatorSettings.targetLang,
+        engineMode: EngineMode = TranslatorSettings.engineMode
     ): TranslationResult {
-        val trimmed = text.trim()
-        if (trimmed.isBlank()) return TranslationResult(null, "None", "نص فارغ")
+        val rawTrimmed = text.trim()
+        if (rawTrimmed.isBlank()) return TranslationResult(null, "None", "نص فارغ")
         if (sourceLang.equals(targetLang, ignoreCase = true)) {
             return TranslationResult(null, "None", "لغة المصدر مطابقة للهدف")
         }
-        if (targetLang.equals("ar", ignoreCase = true) && TextDetector.isMostlyArabic(trimmed)) {
+        if (targetLang.equals("ar", ignoreCase = true) && TextDetector.isMostlyArabic(rawTrimmed)) {
             return TranslationResult(null, "None", "النص عربي بالفعل")
         }
 
-        val limited = if (trimmed.length > MAX_CHARS) trimmed.take(MAX_CHARS) else trimmed
+        val cleaned = preprocessForTranslation(rawTrimmed)
+        val limited = if (cleaned.length > MAX_CHARS) cleaned.take(MAX_CHARS) else cleaned
         val errors = ArrayList<String>()
 
-        // 1) ML Kit المحلي — فقط إذا كان جاهزاً أو جاري المحاولة
-        val pairKey = "${sourceLang.lowercase()}->${targetLang.lowercase()}"
-        if (modelState == ModelState.READY && currentPairKey == pairKey) {
+        if (engineMode == EngineMode.OFFLINE_ONLY) {
+            ensureModel(sourceLang, targetLang)
             val ml = translateMlKit(limited, sourceLang, targetLang)
-            if (!ml.isNullOrBlank() && !isSameMeaninglessEcho(trimmed, ml)) {
+            if (!ml.isNullOrBlank() && !isSameMeaninglessEcho(rawTrimmed, ml)) {
                 return TranslationResult(ml.trim(), "ML Kit")
             }
-            errors.add("ML Kit لم يُرجع ترجمة صالحة")
-        } else {
-            // شغّل تحميل النموذج في الخلفية ليكون جاهزاً في الترجمات القادمة
-            ensureModel(sourceLang, targetLang)
+            return TranslationResult(null, "ML Kit", "نموذج ML Kit غير جاهز أو لم ينتج ترجمة")
         }
 
-        // 2) Google Translate web endpoint (مجاني ويعطي صياغة عربية طبيعية)
+        // 1) Google Translate gtx (جودة عربية طبيعية وأفضل للألعاب)
         val googleRes = translateGoogleGtx(limited, sourceLang, targetLang)
-        if (googleRes.isSuccess && !isSameMeaninglessEcho(trimmed, googleRes.translatedText!!)) {
+        if (googleRes.isSuccess && !isSameMeaninglessEcho(rawTrimmed, googleRes.translatedText!!)) {
             return googleRes
         }
         googleRes.error?.let { errors.add("Google: $it") }
 
-        // 3) MyMemory API (احتياطي ثانٍ مجاني)
+        // 2) MyMemory API (احتياطي مجاني)
         val mmRes = translateMyMemory(limited, sourceLang, targetLang)
-        if (mmRes.isSuccess && !isSameMeaninglessEcho(trimmed, mmRes.translatedText!!)) {
+        if (mmRes.isSuccess && !isSameMeaninglessEcho(rawTrimmed, mmRes.translatedText!!)) {
             return mmRes
         }
         mmRes.error?.let { errors.add("MyMemory: $it") }
 
-        // 4) إذا لم ينجح المحركان عبر الإنترنت، نحاول ML Kit مرة أخرى إن لم يكن جاهزاً من قبل
-        if (modelState != ModelState.READY) {
-            val mlRetry = translateMlKit(limited, sourceLang, targetLang)
-            if (!mlRetry.isNullOrBlank() && !isSameMeaninglessEcho(trimmed, mlRetry)) {
-                return TranslationResult(mlRetry.trim(), "ML Kit")
+        // 3) ML Kit المحلي (احتياطي بدون إنترنت)
+        val pairKey = "${sourceLang.lowercase()}->${targetLang.lowercase()}"
+        if (modelState == ModelState.READY && currentPairKey == pairKey) {
+            val ml = translateMlKit(limited, sourceLang, targetLang)
+            if (!ml.isNullOrBlank() && !isSameMeaninglessEcho(rawTrimmed, ml)) {
+                return TranslationResult(ml.trim(), "ML Kit")
+            }
+            errors.add("ML Kit لم يُرجع ترجمة صالحة")
+        } else {
+            ensureModel(sourceLang, targetLang)
+        }
+
+        // 4) محاولة أخيرة عبر Google gtx بوضع auto إن كان النص بكلمة بلغة أخرى (مثلاً فرنسية في لعبة إنجليزية)
+        if (sourceLang != "auto") {
+            val autoRes = translateGoogleGtx(limited, "auto", targetLang)
+            if (autoRes.isSuccess && !isSameMeaninglessEcho(rawTrimmed, autoRes.translatedText!!)) {
+                return TranslationResult(autoRes.translatedText, "Google (Auto)")
             }
         }
 
-        val summary = if (errors.isEmpty()) "فشل جميع محركات الترجمة" else errors.joinToString(" | ")
+        val summary = if (errors.isEmpty()) "لم يُنتج أي محرك ترجمة مختلفة" else errors.joinToString(" | ")
         return TranslationResult(null, "Error", summary)
     }
 
-    /** دالة مختصرة للتوافق مع المستدعي القديم */
     fun translate(text: String): String {
         return translateDetailed(text).translatedText ?: text.trim()
     }
 
     private fun isSameMeaninglessEcho(src: String, dst: String): Boolean {
-        return TextDetector.normalizeKey(src) == TextDetector.normalizeKey(dst)
+        val ns = TextDetector.normalizeKey(src)
+        val nd = TextDetector.normalizeKey(dst)
+        return ns.isEmpty() || nd.isEmpty() || ns == nd
     }
 
     private fun translateMlKit(text: String, sourceLang: String, targetLang: String): String? {
@@ -290,6 +396,18 @@ object Translator {
         }
     }
 
+    private fun translateGoogleGtxBatch(
+        lines: List<String>,
+        sourceLang: String,
+        targetLang: String
+    ): List<String>? {
+        val joined = lines.joinToString("\n")
+        val res = translateGoogleGtx(joined, sourceLang, targetLang)
+        if (!res.isSuccess) return null
+        val split = res.translatedText!!.split('\n').map { it.trim() }
+        return if (split.size == lines.size) split else null
+    }
+
     private fun translateGoogleGtx(text: String, sourceLang: String, targetLang: String): TranslationResult {
         var conn: HttpURLConnection? = null
         return try {
@@ -301,8 +419,9 @@ object Translator {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "Mozilla/5.0")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("Accept-Language", "$targetLang,en;q=0.8")
             }
             val code = conn.responseCode
             if (code != 200) {
@@ -332,7 +451,7 @@ object Translator {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "ScreenTranslatorAndroid/2.1")
+                setRequestProperty("User-Agent", "ScreenTranslatorAndroid/2.2")
             }
             val code = conn.responseCode
             if (code != 200) {
@@ -353,9 +472,6 @@ object Translator {
         }
     }
 
-    /**
-     * تحليل رد Google gtx JSON (قابل للاختبار في JUnit).
-     */
     internal fun parseGoogleGtx(body: String): String? {
         return try {
             val root = JSONArray(body)
@@ -375,9 +491,6 @@ object Translator {
         }
     }
 
-    /**
-     * تحليل رد MyMemory JSON مع رفض رسائل التحذير أو الحالات غير 200 (قابل للاختبار في JUnit).
-     */
     internal fun parseMyMemory(body: String): String? {
         return try {
             val json = JSONObject(body)
@@ -400,9 +513,6 @@ object Translator {
         }
     }
 
-    /**
-     * فك ترميز HTML entities الشائعة التي تعيدها خدمات الترجمة المجانية.
-     */
     internal fun decodeHtmlEntities(input: String): String {
         if (!input.contains('&')) return input
         var s = input
@@ -418,7 +528,6 @@ object Translator {
         s = Regex("&#([0-9]+);").replace(s) { m ->
             m.groupValues[1].toIntOrNull(10)?.toChar()?.toString() ?: m.value
         }
-        // &amp; في النهاية لتجنب double-unescaping
         return s.replace("&amp;", "&")
     }
 }

@@ -43,4 +43,13 @@ class TranslatorParsingTest {
         assertEquals("A", Translator.decodeHtmlEntities("&#x41;"))
         assertEquals("B", Translator.decodeHtmlEntities("&#66;"))
     }
+
+    @Test
+    fun preprocessNormalizesAllCapsAndButtonSymbols() {
+        assertEquals("Tap to start", Translator.preprocessForTranslation("TAP TO START"))
+        assertEquals("Settings", Translator.preprocessForTranslation("SETTINGS"))
+        assertEquals("Play", Translator.preprocessForTranslation("• PLAY >"))
+        assertEquals("ok", Translator.preprocessForTranslation("OK"))
+        assertEquals("Hello World", Translator.preprocessForTranslation("Hello World"))
+    }
 }

@@ -65,4 +65,22 @@ class TextDetectorTest {
         assertTrue(TextDetector.isSimilarKey("Collect 10 coins in the cave", "Collect 10 coins in the cave."))
         assertFalse(TextDetector.isSimilarKey("Play Game", "Settings Menu"))
     }
+
+    @Test
+    fun stackedMenuButtonsStaySeparate() {
+        val play = OcrLine("PLAY", left = 400, top = 500, right = 600, bottom = 550, blockIndex = 0)
+        val shop = OcrLine("SHOP", left = 400, top = 590, right = 600, bottom = 640, blockIndex = 1)
+        val settings = OcrLine("SETTINGS", left = 370, top = 680, right = 630, bottom = 730, blockIndex = 2)
+        val blocks = TextDetector.groupLines(listOf(play, shop, settings))
+        assertEquals(3, blocks.size)
+        assertEquals("PLAY", blocks[0].text)
+        assertEquals("SHOP", blocks[1].text)
+        assertEquals("SETTINGS", blocks[2].text)
+    }
+
+    @Test
+    fun normalizeKeyStripsTrailingPunctuationJitter() {
+        assertEquals(TextDetector.normalizeKey("Press Start"), TextDetector.normalizeKey("Press Start..."))
+        assertEquals(TextDetector.normalizeKey("Continue"), TextDetector.normalizeKey("CONTINUE!"))
+    }
 }

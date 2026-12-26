@@ -146,13 +146,12 @@ object ArabicOverlayManager {
         val desiredW = maxOf(srcW + (12 * dens).toInt(), estimateMinWidthPx(text, dens, maxOverlayW))
             .coerceIn(minOverlayW, maxOverlayW)
 
-        // حساب الإحداثي X بحيث تبقى النافذة كاملة داخل الشاشة
+        val isShortLabel = text.length <= 24 && !text.contains('\n')
         val maxX = (screenW - desiredW).coerceAtLeast(0)
-        val targetX = if (isRtl) {
-            // محاذاة يمين الترجمة العربية مع يمين النص الأصلي إن كانت أعرض منه قليلاً
-            (right - desiredW + (6 * dens).toInt()).coerceIn(0, maxX)
-        } else {
-            (left - (6 * dens).toInt()).coerceIn(0, maxX)
+        val targetX = when {
+            isShortLabel -> (((left + right) - desiredW) / 2).coerceIn(0, maxX)
+            isRtl -> (right - desiredW + (6 * dens).toInt()).coerceIn(0, maxX)
+            else -> (left - (6 * dens).toInt()).coerceIn(0, maxX)
         }
 
         val targetY = when (placement) {
@@ -167,7 +166,7 @@ object ArabicOverlayManager {
             }
         }
 
-        val estimatedH = maxOf(srcH, (28 * dens).toInt())
+        val estimatedH = maxOf(srcH, (30 * dens).toInt())
         val targetRect = OcrRect(targetX, targetY, (targetX + desiredW).coerceAtMost(screenW), (targetY + estimatedH).coerceAtMost(screenH))
         val sourceRect = OcrRect(left, top, right, bottom)
 
@@ -186,6 +185,7 @@ object ArabicOverlayManager {
                     existing.baseHeightPx = baseHeightPx
                     existing.text = text
                     wm.updateViewLayout(existing.view, params)
+                    scheduleActualRectSync(existing)
                     return true
                 }
 
@@ -196,7 +196,7 @@ object ArabicOverlayManager {
 
                 val params = buildLayoutParams(desiredW, targetX, targetY)
                 wm.addView(tv, params)
-                entries[fullKey] = OverlayEntry(
+                val entry = OverlayEntry(
                     key = fullKey,
                     sourceTag = sourceTag,
                     view = tv,
@@ -205,11 +205,32 @@ object ArabicOverlayManager {
                     baseHeightPx = baseHeightPx,
                     text = text
                 )
+                entries[fullKey] = entry
+                scheduleActualRectSync(entry)
                 return true
             } catch (e: Exception) {
                 Log.e("Overlay", "showAt failed: ${e.message}")
                 return false
             }
+        }
+    }
+
+    private fun scheduleActualRectSync(entry: OverlayEntry) {
+        entry.view.post {
+            try {
+                val w = entry.view.width
+                val h = entry.view.height
+                if (w > 0 && h > 0) {
+                    val loc = IntArray(2)
+                    entry.view.getLocationOnScreen(loc)
+                    val actual = OcrRect(loc[0], loc[1], loc[0] + w, loc[1] + h)
+                    lock.withLock {
+                        if (entries[entry.key] === entry) {
+                            entry.overlayRect = actual
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
         }
     }
 

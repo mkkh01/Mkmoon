@@ -48,8 +48,15 @@ class TranslateAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        // عند تشغيل MediaProjection OCR نمنح الأولوية لخدمة الشاشة لتجنب التكرار أو التضارب
-        if (OverlayService.isRunning) return
+        // عند تشغيل MediaProjection OCR نبلغ الخدمة فوراً بأي نقرة أو تغير نافذة لتحديث الترجمة بسرعة
+        if (OverlayService.isRunning) {
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            ) {
+                OverlayService.notifyScreenInteraction()
+            }
+            return
+        }
 
         val now = System.currentTimeMillis()
         if (now - lastSubmitMs < MIN_INTERVAL_MS) return

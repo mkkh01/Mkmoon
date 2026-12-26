@@ -253,6 +253,40 @@
                         android:popupBackground="#17202A" />
                 </LinearLayout>
             </LinearLayout>
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="وضع محرك الترجمة"
+                android:textColor="#94A3B8"
+                android:textSize="12sp" />
+
+            <RadioGroup
+                android:id="@+id/radioEngineMode"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/radioOnlineFirst"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:checked="true"
+                    android:text="أفضل جودة (ذكي)"
+                    android:textColor="#E2E8F0"
+                    android:textSize="12sp" />
+
+                <RadioButton
+                    android:id="@+id/radioOfflineOnly"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="أوفلاين (ML Kit)"
+                    android:textColor="#E2E8F0"
+                    android:textSize="12sp" />
+            </RadioGroup>
         </LinearLayout>
 
         <!-- Display Settings Card -->

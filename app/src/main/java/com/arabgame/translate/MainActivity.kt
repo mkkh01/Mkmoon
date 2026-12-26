@@ -52,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var seekFontSize: SeekBar
     private lateinit var seekOpacity: SeekBar
     private lateinit var radioPlacement: RadioGroup
+    private lateinit var radioEngineMode: RadioGroup
 
     private val historyAdapter = HistoryAdapter()
     private var startingService = false
@@ -165,6 +166,7 @@ class MainActivity : AppCompatActivity() {
         seekFontSize = findViewById(R.id.seekFontSize)
         seekOpacity = findViewById(R.id.seekOpacity)
         radioPlacement = findViewById(R.id.radioPlacement)
+        radioEngineMode = findViewById(R.id.radioEngineMode)
     }
 
     private fun setupLanguageSpinners() {
@@ -255,6 +257,15 @@ class MainActivity : AppCompatActivity() {
         radioPlacement.setOnCheckedChangeListener { _, checkedId ->
             val mode = if (checkedId == R.id.radioBelow) OverlayPlacement.BELOW else OverlayPlacement.OVER
             TranslatorSettings.setPlacement(mode)
+        }
+
+        when (TranslatorSettings.engineMode) {
+            EngineMode.ONLINE_FIRST -> radioEngineMode.check(R.id.radioOnlineFirst)
+            EngineMode.OFFLINE_ONLY -> radioEngineMode.check(R.id.radioOfflineOnly)
+        }
+        radioEngineMode.setOnCheckedChangeListener { _, checkedId ->
+            val mode = if (checkedId == R.id.radioOfflineOnly) EngineMode.OFFLINE_ONLY else EngineMode.ONLINE_FIRST
+            TranslatorSettings.setEngineMode(mode)
         }
     }
 

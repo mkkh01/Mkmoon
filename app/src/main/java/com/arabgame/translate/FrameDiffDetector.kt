@@ -3,11 +3,11 @@ package com.arabgame.translate
 import kotlin.math.abs
 
 enum class FrameChangeKind {
-    /** لم يتغير المحتوى خارج مناطق الترجمة */
+    /** لم يتغير المحتوى */
     UNCHANGED,
-    /** تغير جزئي (مثل ظهور/تغير حوار أو زر) */
+    /** تغير جزئي (حوار جديد / زر تغيّر / انتقال قائمة) */
     PARTIAL_CHANGE,
-    /** تغير كبير في المشهد (قائمة جديدة / انتقال شاشة) */
+    /** تغير كبير في المشهد */
     SCENE_CHANGE
 }
 
@@ -42,18 +42,22 @@ data class FrameDiffResult(
 )
 
 /**
- * كاشف تغيّرات الإطارات بدون الاعتماد على Android SDK (سهل الاختبار بـ JUnit).
+ * كاشف تغيّرات الإطارات (مستقل عن Android SDK لسهولة الاختبار بـ JUnit).
  *
- * يتجاهل النقاط الواقعة داخل مستطيلات النوافذ العائمة (Overlay) حتى لا يسبب
- * عرض الترجمة العربية حلقة لا نهائية من إعادة التقاط الشاشة وOCR.
+ * - يقارن الإطار الحالي بآخر إطار «مرجعي نظيف» (أو إطار خالٍ من تغيّرات النوافذ).
+ * - يدعم حساسية عالية خارج مناطق الترجمة لالتقاط ضغطات الشاشة وتبدّل الحوارات فوراً.
+ * - يلتقط أيضاً التغير الواضح داخل مناطق الترجمة الشفافة (في حال تغير النص في نفس المربع).
  */
 object FrameDiffDetector {
 
-    const val DEFAULT_COLS = 24
-    const val DEFAULT_ROWS = 14
-    private const val CELL_DELTA_THRESHOLD = 18
-    private const val PARTIAL_CHANGE_RATIO = 0.04f
-    private const val SCENE_CHANGE_RATIO = 0.28f
+    const val DEFAULT_COLS = 32
+    const val DEFAULT_ROWS = 18
+
+    private const val CELL_DELTA_THRESHOLD = 11
+    private const val INSIDE_MASK_DELTA_THRESHOLD = 8
+    private const val PARTIAL_CHANGE_RATIO = 0.012f
+    private const val SCENE_CHANGE_RATIO = 0.22f
+    private const val INSIDE_CHANGE_RATIO = 0.16f
 
     fun sampleSignature(
         width: Int,
@@ -82,7 +86,8 @@ object FrameDiffDetector {
     fun compare(
         previous: FrameSignature?,
         current: FrameSignature,
-        maskedRects: List<OcrRect> = emptyList()
+        maskedRects: List<OcrRect> = emptyList(),
+        detectInsideMaskChange: Boolean = false
     ): FrameDiffResult {
         if (previous == null ||
             previous.width != current.width ||
@@ -98,46 +103,56 @@ object FrameDiffDetector {
         val h = current.height
         val cols = current.gridCols
         val rows = current.gridRows
-        var compared = 0
-        var changed = 0
-        var totalDelta = 0L
+        var comparedOutside = 0
+        var changedOutside = 0
+        var totalDeltaOutside = 0L
+
+        var comparedInside = 0
+        var changedInside = 0
 
         for (r in 0 until rows) {
             val y = ((r + 0.5f) * h / rows).toInt().coerceIn(0, h - 1)
             for (c in 0 until cols) {
                 val x = ((c + 0.5f) * w / cols).toInt().coerceIn(0, w - 1)
-                if (isMasked(x, y, maskedRects)) continue
                 val idx = r * cols + c
                 val delta = colorDelta(previous.pixels[idx], current.pixels[idx])
-                compared++
-                totalDelta += delta
+                if (isMasked(x, y, maskedRects)) {
+                    if (detectInsideMaskChange) {
+                        comparedInside++
+                        if (delta >= INSIDE_MASK_DELTA_THRESHOLD) {
+                            changedInside++
+                        }
+                    }
+                    continue
+                }
+                comparedOutside++
+                totalDeltaOutside += delta
                 if (delta >= CELL_DELTA_THRESHOLD) {
-                    changed++
+                    changedOutside++
                 }
             }
         }
 
-        if (compared == 0) {
-            // الشاشة مغطاة بالكامل بنوافذ عائمة (نادر جداً)
-            return FrameDiffResult(FrameChangeKind.UNCHANGED, 0f, 0f, 0)
-        }
+        val outsideRatio = if (comparedOutside > 0) changedOutside.toFloat() / comparedOutside else 0f
+        val outsideMean = if (comparedOutside > 0) totalDeltaOutside.toFloat() / comparedOutside else 0f
+        val insideRatio = if (comparedInside > 0) changedInside.toFloat() / comparedInside else 0f
 
-        val ratio = changed.toFloat() / compared.toFloat()
-        val mean = totalDelta.toFloat() / compared.toFloat()
         val kind = when {
-            ratio >= SCENE_CHANGE_RATIO -> FrameChangeKind.SCENE_CHANGE
-            ratio >= PARTIAL_CHANGE_RATIO || mean >= 12f -> FrameChangeKind.PARTIAL_CHANGE
+            outsideRatio >= SCENE_CHANGE_RATIO -> FrameChangeKind.SCENE_CHANGE
+            outsideRatio >= PARTIAL_CHANGE_RATIO || outsideMean >= 6.5f -> FrameChangeKind.PARTIAL_CHANGE
+            detectInsideMaskChange && comparedInside >= 2 && insideRatio >= INSIDE_CHANGE_RATIO ->
+                FrameChangeKind.PARTIAL_CHANGE
             else -> FrameChangeKind.UNCHANGED
         }
-        return FrameDiffResult(kind, ratio, mean, compared)
+        return FrameDiffResult(kind, maxOf(outsideRatio, insideRatio), outsideMean, comparedOutside)
     }
 
     private fun isMasked(x: Int, y: Int, rects: List<OcrRect>): Boolean {
         if (rects.isEmpty()) return false
         for (rect in rects) {
-            // هامش بسيط (6px) حول النافذة لتجنب تغيرات حواف الظل/الشفافية
-            if (x >= rect.left - 6 && x <= rect.right + 6 &&
-                y >= rect.top - 6 && y <= rect.bottom + 6
+            // هامش بسيط (10px) حول النافذة لتجنب تغيرات حواف الظل أو الخطوط المضادة للتعرج
+            if (x >= rect.left - 10 && x <= rect.right + 10 &&
+                y >= rect.top - 10 && y <= rect.bottom + 10
             ) {
                 return true
             }

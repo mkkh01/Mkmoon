@@ -122,12 +122,14 @@ object TextDetector {
     }
 
     /**
-     * مفتاح تطبيع ثابت لتجنب إعادة ترجمة نفس النص بسبب اختلاف المسافات أو حالة الأحرف.
+     * مفتاح تطبيع ثابت لتجنب إعادة ترجمة نفس النص بسبب اختلاف المسافات أو علامات الترقيم الطرفية أو حالة الأحرف.
      */
     fun normalizeKey(text: String): String {
         return text.lowercase()
             .replace(Regex("[\\r\\n\\t]+"), " ")
             .replace(Regex("\\s+"), " ")
+            .trim()
+            .trimEnd('.', ',', ':', ';', '!', '?', '…', '·', '•')
             .trim()
     }
 
@@ -148,7 +150,7 @@ object TextDetector {
 
     /**
      * تجميع الخطوط المتجاورة باستخدام عنقدة مكانية (clustering) بدلاً من مقارنة lastOrNull فقط،
-     * لضمان عدم دمج عناصر متقابلة أفقياً (مثل Play | Settings) وعدم تفتيت الفقرات متعددة الأعمدة.
+     * لضمان عدم دمج عناصر متقابلة أفقياً (مثل Play | Settings) وعدم دمج أزرار قائمة عمودية متراصة.
      */
     fun groupLines(lines: List<OcrLine>): List<OverlayBlock> {
         if (lines.isEmpty()) return emptyList()
@@ -180,33 +182,47 @@ object TextDetector {
             .sortedWith(compareBy({ it.top }, { it.left }))
     }
 
+    private fun isShortButtonLike(line: OcrLine): Boolean {
+        val t = line.text.trim()
+        val words = t.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.size > 2) return false
+        if (t.length > 16) return false
+        // إذا كان السطر ينتهي بعلامة ترقيم جملة مستمرة فهو غالباً جزء من نص
+        if (t.endsWith(",") || t.endsWith(".") || t.endsWith("?") || t.endsWith("!")) return false
+        return true
+    }
+
     private fun shouldMerge(a: OcrLine, b: OcrLine): Boolean {
         val avgH = maxOf(1, (a.heightPx + b.heightPx) / 2)
         // اختلاف كبير في حجم الخط → غالباً عنوان منفصل عن نص صغير أو عنصر HUD مختلف
         val hRatio = maxOf(a.heightPx, b.heightPx).toFloat() / maxOf(1, minOf(a.heightPx, b.heightPx)).toFloat()
-        if (hRatio > 1.75f) return false
+        if (hRatio > 1.65f) return false
 
         // إذا كانا في نفس السطر الأفقي تقريباً → لا ندمجهما إلا إذا كانا قريبين جداً (كلمتان من نفس الجملة)
         val verticalOverlap = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
         if (verticalOverlap > avgH * 0.4f) {
             val hGap = maxOf(a.left, b.left) - minOf(a.right, b.right)
-            return hGap in -avgH..(avgH * 1.1).toInt()
+            return hGap in -avgH..(avgH * 0.95f).toInt()
         }
 
         // سطران متتاليان عمودياً: نتحقق من الفارق الرأسي والتوافق الأفقي
         val verticalGap = if (b.top >= a.bottom) b.top - a.bottom else a.top - b.bottom
-        if (verticalGap > (avgH * 1.05f).toInt()) return false
-
-        // إذا كان لهما blockIndex صالح من ML Kit ومختلف، نكون أكثر حذراً
+        val bothShort = isShortButtonLike(a) && isShortButtonLike(b)
         val sameMlBlock = a.blockIndex >= 0 && b.blockIndex >= 0 && a.blockIndex == b.blockIndex
+
+        // منع دمج أزرار القوائم العمودية (PLAY / SHOP / SETTINGS / QUIT)
+        if (bothShort && !sameMlBlock) return false
+        val maxGapFactor = if (bothShort) 0.50f else 0.95f
+        if (verticalGap > (avgH * maxGapFactor).toInt()) return false
+
         val hOverlap = minOf(a.right, b.right) - maxOf(a.left, b.left)
         val minW = maxOf(1, minOf(a.widthPx, b.widthPx))
-        if (hOverlap > 0 && (hOverlap.toFloat() / minW >= 0.2f || sameMlBlock)) {
+        if (hOverlap > 0 && (hOverlap.toFloat() / minW >= 0.25f || sameMlBlock)) {
             return true
         }
-        // محاذاة يسرى أو مركزية قريبة لسطرين من نفس الفقرة
-        val leftAligned = abs(a.left - b.left) <= avgH * 1.5
-        val centerAligned = abs(a.rect.centerX - b.rect.centerX) <= avgH * 2.0
+        // محاذاة يسرى أو مركزية قريبة لسطرين من نفس الفقرة داخل نفس كتلة ML Kit
+        val leftAligned = abs(a.left - b.left) <= avgH * 1.4
+        val centerAligned = abs(a.rect.centerX - b.rect.centerX) <= avgH * 1.8
         return sameMlBlock && (leftAligned || centerAligned)
     }
 

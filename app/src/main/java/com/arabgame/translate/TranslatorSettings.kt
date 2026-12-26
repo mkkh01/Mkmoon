@@ -23,6 +23,18 @@ enum class OverlayPlacement(val code: String) {
     }
 }
 
+enum class EngineMode(val code: String) {
+    /** أفضل جودة: Google/MyMemory أونلاين أولاً + ML Kit احتياطي دون إنترنت */
+    ONLINE_FIRST("online_first"),
+    /** وضع أوفلاين بالكامل باستخدام ML Kit المحلي فقط */
+    OFFLINE_ONLY("offline_only");
+
+    companion object {
+        fun fromCode(code: String?): EngineMode =
+            entries.firstOrNull { it.code == code } ?: ONLINE_FIRST
+    }
+}
+
 data class HistoryEntry(
     val sourceText: String,
     val translatedText: String,
@@ -33,7 +45,7 @@ data class HistoryEntry(
 )
 
 /**
- * إدارة إعدادات التطبيق (اللغة، حجم الخط، الشفافية، موضع العرض) + سجل الترجمات.
+ * إدارة إعدادات التطبيق (اللغة، محرك الترجمة، حجم الخط، الشفافية، موضع العرض) + سجل الترجمات.
  */
 object TranslatorSettings {
     private const val PREFS_NAME = "screen_translator_settings"
@@ -42,6 +54,7 @@ object TranslatorSettings {
     private const val KEY_FONT_SCALE = "font_scale"
     private const val KEY_BG_OPACITY = "bg_opacity"
     private const val KEY_PLACEMENT = "overlay_placement"
+    private const val KEY_ENGINE_MODE = "engine_mode"
     private const val KEY_INTERVAL_MS = "capture_interval_ms"
     private const val KEY_HISTORY = "translation_history_json"
 
@@ -49,7 +62,7 @@ object TranslatorSettings {
     const val DEFAULT_TARGET_LANG = "ar"
     const val DEFAULT_FONT_SCALE = 1.0f
     const val DEFAULT_BG_OPACITY = 82 // 0..100
-    const val DEFAULT_INTERVAL_MS = 850L
+    const val DEFAULT_INTERVAL_MS = 420L
     const val MAX_HISTORY = 100
 
     /** لغات المصدر التي يعمل معها ML Kit Latin OCR بدقة جيدة */
@@ -93,6 +106,8 @@ object TranslatorSettings {
         private set
     @Volatile var placement: OverlayPlacement = OverlayPlacement.OVER
         private set
+    @Volatile var engineMode: EngineMode = EngineMode.ONLINE_FIRST
+        private set
     @Volatile var captureIntervalMs: Long = DEFAULT_INTERVAL_MS
         private set
 
@@ -105,7 +120,8 @@ object TranslatorSettings {
         fontScale = p.getFloat(KEY_FONT_SCALE, DEFAULT_FONT_SCALE).coerceIn(0.7f, 1.8f)
         bgOpacity = p.getInt(KEY_BG_OPACITY, DEFAULT_BG_OPACITY).coerceIn(15, 100)
         placement = OverlayPlacement.fromCode(p.getString(KEY_PLACEMENT, OverlayPlacement.OVER.code))
-        captureIntervalMs = p.getLong(KEY_INTERVAL_MS, DEFAULT_INTERVAL_MS).coerceIn(500L, 2500L)
+        engineMode = EngineMode.fromCode(p.getString(KEY_ENGINE_MODE, EngineMode.ONLINE_FIRST.code))
+        captureIntervalMs = p.getLong(KEY_INTERVAL_MS, DEFAULT_INTERVAL_MS).coerceIn(300L, 2500L)
         loadHistoryLocked(p)
     }
 
@@ -142,6 +158,13 @@ object TranslatorSettings {
         if (newPlacement == placement) return
         placement = newPlacement
         prefs?.edit()?.putString(KEY_PLACEMENT, newPlacement.code)?.apply()
+        notifySettingsChanged()
+    }
+
+    fun setEngineMode(mode: EngineMode) {
+        if (mode == engineMode) return
+        engineMode = mode
+        prefs?.edit()?.putString(KEY_ENGINE_MODE, mode.code)?.apply()
         notifySettingsChanged()
     }
 
