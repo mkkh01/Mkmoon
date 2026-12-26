@@ -1,105 +1,132 @@
 package com.arabgame.translate
 
 import android.accessibilityservice.AccessibilityService
-import android.app.Notification
-import android.content.Intent
+import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
- * خدمة إمكانية الوصول: تُترجم النصوص في التطبيقات العادية العادية (غير الألعاب).
+ * خدمة إمكانية الوصول (اختيارية للتطبيقات العادية غير الألعاب).
  *
- * - يأخذ النص من العنصر الرئيسي (focused node) فقط، لا من شجرة كاملة.
- * - يضع النص العربي فوق العنصر مباشرة (نفس حدوده)، وليس كابشن في الأعلى.
- * - يُتخطى النص العربي بالفعل (لا حاجة للترجمة).
- *
- * ملاحظة: الألعاب التي ترسم النصوص مباشرة على الشاشة تُترجم عبر OverlayService (OCR).
+ * - تتوقف تلقائياً عندما تكون خدمة MediaProjection OCR نشطة حتى لا تتضارب النوافذ.
+ * - تستخدم sourceTag منفصل ("acc") ولا تمسح نوافذ OCR.
+ * - تنظف AccessibilityNodeInfo بشكل آمن على جميع إصدارات Android.
  */
 class TranslateAccessibilityService : AccessibilityService() {
 
-    private val TAG = "TranslateAcc"
+    private val tag = "TranslateAcc"
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var scope: CoroutineScope? = null
     private var lastSubmitMs = 0L
     private var lastText = ""
 
-    private val MIN_INTERVAL_MS = 700L
-    private val MAX_TEXT_LENGTH = 400
+    companion object {
+        private const val MIN_INTERVAL_MS = 750L
+        private const val MAX_TEXT_LENGTH = 400
+        @Volatile var isConnected: Boolean = false
+            private set
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        try { TranslationCache.init(this) } catch (_: Exception) {}
-        try { ArabicOverlayManager.init(this) } catch (_: Exception) {}
-        Log.i(TAG, "Accessibility service connected")
+        TranslatorSettings.init(this)
+        TranslationCache.init(this)
+        ArabicOverlayManager.init(this)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        isConnected = true
+        Log.i(tag, "Accessibility service connected")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+        // عند تشغيل MediaProjection OCR نمنح الأولوية لخدمة الشاشة لتجنب التكرار أو التضارب
+        if (OverlayService.isRunning) return
+
+        val now = System.currentTimeMillis()
+        if (now - lastSubmitMs < MIN_INTERVAL_MS) return
+
+        val source: AccessibilityNodeInfo = event.source ?: return
         try {
-            if (event == null) return
-            val now = System.currentTimeMillis()
-            if (now - lastSubmitMs < MIN_INTERVAL_MS) return
+            // تجاهل عناصر تطبيقنا نفسه
+            val pkg = source.packageName?.toString()
+            if (pkg == packageName) return
 
-            val source = event.source
-            if (source == null) return
+            val bounds = Rect()
+            try { source.getBoundsInScreen(bounds) } catch (_: Exception) { return }
+            if (bounds.width() < 24 || bounds.height() < 16) return
 
-            // bounds من العنصر نفسه
-            val bounds = android.graphics.Rect()
-            try { source.getBoundsInScreen(bounds) } catch (_: Exception) {}
-            if (bounds.width() < 30 || bounds.height() < 20) return
+            val text = (source.text ?: source.contentDescription)?.toString()?.trim() ?: return
+            if (!TextDetector.isRelevantText(text, bounds.width(), bounds.height(), TranslatorSettings.targetLang)) return
+            if (text.length > MAX_TEXT_LENGTH) return
+            if (text == lastText) return
 
-            // النص من العنصر الرئيسي فقط أولاً
-            val focusedText = source.text?.toString()?.trim() ?: ""
-            if (focusedText.length < 2 || focusedText.length > MAX_TEXT_LENGTH) return
-            if (focusedText == lastText) return
-            if (isAlreadyArabic(focusedText)) return
-
-            lastText = focusedText
+            lastText = text
             lastSubmitMs = now
-
-            // مفتاح ثابت: يضمن تحديث/إزالة النافذة القديمة بدلاً من تراكم النوافذ
-            val key = "accessibility_focused"
-            translateAndShow(focusedText, bounds, key)
+            translateAndShow(text, bounds, "acc_focused")
         } catch (e: Exception) {
-            Log.e(TAG, "onAccessibilityEvent failed: ${e.message}")
+            Log.e(tag, "onAccessibilityEvent failed: ${e.message}")
+        } finally {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                @Suppress("DEPRECATION")
+                try { source.recycle() } catch (_: Exception) {}
+            }
         }
     }
 
-    private fun isAlreadyArabic(text: String): Boolean {
-        val arabic = text.count { it.code in 0x0600..0x06FF || it.code in 0x0750..0x077F }
-        val total = text.count { it.isLetterOrDigit() }
-        return total >= 2 && arabic >= total * 0.6
-    }
-
-    private fun translateAndShow(text: String, bounds: android.graphics.Rect, key: String) {
-        val cached = try { TranslationCache.get(text) } catch (_: Exception) { null }
+    private fun translateAndShow(text: String, bounds: Rect, key: String) {
+        val srcLang = TranslatorSettings.sourceLang
+        val dstLang = TranslatorSettings.targetLang
+        val cached = TranslationCache.get(srcLang, dstLang, text)
         if (cached != null) {
             showOverlay(bounds, cached, key)
             return
         }
-        Thread {
+        scope?.launch {
             try {
-                val translated = kotlinx.coroutines.runBlocking { Translator.translate(text) }
-                if (translated.isNotBlank() && translated != text) {
-                    try { TranslationCache.put(text, translated) } catch (_: Exception) {}
+                val res = Translator.translateDetailed(text, srcLang, dstLang)
+                if (res.isSuccess && !OverlayService.isRunning) {
+                    val translated = res.translatedText!!
+                    TranslationCache.put(srcLang, dstLang, text, translated)
+                    TranslatorSettings.recordHistory(text, translated, srcLang, dstLang, res.engine)
                     showOverlay(bounds, translated, key)
                 }
             } catch (_: Exception) {}
-        }.start()
+        }
     }
 
-    private fun showOverlay(bounds: android.graphics.Rect, text: String, key: String) {
-        try {
-            Handler(Looper.getMainLooper()).post {
-                try {
-                    ArabicOverlayManager.showAtBounds(
-                        bounds.left, bounds.top, bounds.right, bounds.bottom, text, key
-                    )
-                } catch (_: Exception) {}
-            }
-        } catch (_: Exception) {}
+    private fun showOverlay(bounds: Rect, text: String, key: String) {
+        mainHandler.post {
+            if (OverlayService.isRunning) return@post
+            try {
+                ArabicOverlayManager.showAtBounds(
+                    left = bounds.left,
+                    top = bounds.top,
+                    right = bounds.right,
+                    bottom = bounds.bottom,
+                    text = text,
+                    rawKey = key,
+                    sourceTag = ArabicOverlayManager.SOURCE_ACC
+                )
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        isConnected = false
+        try { scope?.cancel() } catch (_: Exception) {}
+        scope = null
+        ArabicOverlayManager.removeBySource(ArabicOverlayManager.SOURCE_ACC)
+        super.onDestroy()
+    }
 }

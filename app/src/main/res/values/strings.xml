@@ -1,7 +1,22 @@
 <resources>
-    <string name="app_name">ArabGame Translate</string>
-    <string name="btn_accessibility">1) تفعيل خدمة إمكانية الوصول</string>
-    <string name="btn_overlay">2) منح إذن النافذة العائمة</string>
-    <string name="btn_start">3) بدء خدمة الترجمة</string>
-    <string name="acc_service_desc">يكتشف هذا التطبيق النصوص داخل الألعاب ويعرض ترجمتها فوق الشاشة تلقائياً.</string>
+    <string name="app_name">Screen Translator</string>
+    <string name="app_subtitle">مترجم الشاشة والألعاب الفوري إلى العربية</string>
+    <string name="btn_start">تشغيل الترجمة</string>
+    <string name="btn_stop">إيقاف الترجمة</string>
+    <string name="btn_overlay">إذن النافذة العائمة</string>
+    <string name="btn_accessibility">إمكانية الوصول (اختياري)</string>
+    <string name="btn_download_model">تحميل النموذج المحلي</string>
+    <string name="btn_clear_history">مسح السجل</string>
+    <string name="btn_clear_cache">مسح الكاش</string>
+    <string name="acc_service_desc">يساعد هذا التطبيق في اكتشاف وترجمة النصوص في التطبيقات العادية. الألعاب تُترجم عبر التقاط الشاشة وOCR.</string>
+    <string name="label_source_lang">لغة المصدر</string>
+    <string name="label_target_lang">لغة الهدف</string>
+    <string name="label_font_size">حجم النص العربي</string>
+    <string name="label_bg_opacity">شفافية خلفية الترجمة</string>
+    <string name="label_placement">موضع الترجمة</string>
+    <string name="placement_over">فوق النص مباشرة</string>
+    <string name="placement_below">أسفل النص (بدون حجب)</string>
+    <string name="label_history">سجل النصوص المترجمة</string>
+    <string name="history_empty">لا توجد ترجمات بعد. شغّل الخدمة وافتح لعبة أو نصاً إنجليزياً.</string>
+    <string name="preview_sample">ابدأ المغامرة — معاينة شكل الترجمة</string>
 </resources>
