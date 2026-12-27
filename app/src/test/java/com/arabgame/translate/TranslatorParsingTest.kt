@@ -30,9 +30,10 @@ class TranslatorParsingTest {
 
     @Test
     fun cacheKeyIncludesLanguagePair() {
-        val enAr = TranslationCache.buildKey("en", "ar", "  Start   Game ")
-        val frAr = TranslationCache.buildKey("fr", "ar", "Start Game")
-        val enArNormalized = TranslationCache.buildKey("en", "ar", "start game")
+        TranslationCacheManager.init(null)
+        val enAr = TranslationCacheManager.buildKey("en", "ar", "  Start   Game ")
+        val frAr = TranslationCacheManager.buildKey("fr", "ar", "Start Game")
+        val enArNormalized = TranslationCacheManager.buildKey("en", "ar", "start game")
         assertEquals(enAr, enArNormalized)
         assertNotEquals(enAr, frAr)
     }

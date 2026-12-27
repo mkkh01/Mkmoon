@@ -103,8 +103,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TranslatorSettings.init(this)
-        TranslationCache.init(this)
-        ArabicOverlayManager.init(this)
+        TranslationCacheManager.init(this)
+        OverlayManager.init(this)
 
         setContentView(R.layout.activity_main)
         bindViews()
@@ -317,7 +317,7 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 stopService(Intent(this, OverlayService::class.java))
             }
-            ArabicOverlayManager.removeAll()
+            OverlayManager.removeAll()
         }
 
         btnDownloadModel.setOnClickListener {
@@ -335,7 +335,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnClearCache).setOnClickListener {
-            TranslationCache.clear()
+            TranslationCacheManager.clear()
             updateCacheInfo()
             Toast.makeText(this, "تم مسح كاش الترجمات", Toast.LENGTH_SHORT).show()
         }
@@ -403,13 +403,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePreview() {
         val dens = resources.displayMetrics.density
-        tvPreviewOverlay.background = ArabicOverlayManager.createOverlayBackground(dens, TranslatorSettings.bgOpacity)
+        tvPreviewOverlay.background = OverlayManager.createOverlayBackground(dens, TranslatorSettings.bgOpacity)
         val previewSp = (15f * TranslatorSettings.fontScale).coerceIn(11f, 28f)
         tvPreviewOverlay.setTextSize(TypedValue.COMPLEX_UNIT_SP, previewSp)
     }
 
     private fun updateCacheInfo() {
-        tvCacheInfo.text = "الترجمات المحفوظة في الكاش: ${TranslationCache.size()}"
+        tvCacheInfo.text = "الترجمات المحفوظة في الكاش: ${TranslationCacheManager.size()}"
     }
 
     private fun refreshPermissionButtons() {

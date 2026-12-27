@@ -5,7 +5,6 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
-import android.util.DisplayMetrics
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -16,17 +15,16 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
- * مدير النوافذ العائمة للترجمة فوق الشاشة.
+ * مدير النوافذ العائمة (إعادة بناء):
  *
- * الإصلاحات الرئيسية:
- * - استخدام WindowManager.currentWindowMetrics على Android 11+ (يدعم Samsung A34 والألعاب الأفقية بدقة).
- * - تفعيل LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES + FLAG_LAYOUT_NO_LIMITS لمطابقة إحداثيات MediaProjection 1:1.
- * - تطبيق حجم الخط وشفافية الخلفية وموضع العرض فورياً من TranslatorSettings.
- * - فصل مفاتيح OCR عن مفاتيح Accessibility حتى لا تمسح إحداهما نوافذ الأخرى.
- * - دعم إخفاء لحظي بدون إعادة تخطيط (alpha = 0f) عند الحاجة لالتقاط إطار نظيف خالٍ من النوافذ.
- * - إرجاع المستطيلات النشطة ليتجاهلها FrameDiffDetector.
+ * - كل ترجمة تُعرض بصندوق **مستقر** مرتبط بمعرّف المسار (trackId) — لا تُنشأ
+ *   صناديق جديدة في كل دورة OCR، بل يُحدَّث الصندوق الموجود في مكانه.
+ * - موضع الصندوق يبقى ثابتاً ما دام النص الأصلي في المكان نفسه.
+ * - يتم حساب الموضع والحجم عبر OverlayGeometry (منع التراكب، البقاء داخل الشاشة).
+ * - النصوص في أماكن مختلفة → صناديق منفصلة.
+ * - إخفاء لحظي (alpha) عند الحاجة لالتقاط إطار نظيف.
  */
-object ArabicOverlayManager {
+object OverlayManager {
 
     const val SOURCE_OCR = "ocr"
     const val SOURCE_ACC = "acc"
@@ -56,20 +54,15 @@ object ArabicOverlayManager {
 
     private fun density(): Float = appContext?.resources?.displayMetrics?.density ?: 2.5f
 
-    /**
-     * أبعاد الشاشة الحقيقية (بما في ذلك شريط الحالة ومنطقة الكاميرا) لتطابق MediaProjection 1:1.
-     */
     fun realScreenSize(): Pair<Int, Int> {
         val wm = windowManager
         if (wm != null) {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val b = wm.currentWindowMetrics.bounds
-                    if (b.width() > 0 && b.height() > 0) {
-                        return Pair(b.width(), b.height())
-                    }
+                    if (b.width() > 0 && b.height() > 0) return Pair(b.width(), b.height())
                 } else {
-                    val metrics = DisplayMetrics()
+                    val metrics = android.util.DisplayMetrics()
                     @Suppress("DEPRECATION")
                     wm.defaultDisplay?.getRealMetrics(metrics)
                     if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
@@ -82,20 +75,100 @@ object ArabicOverlayManager {
         return Pair((dm?.widthPixels ?: 1080).coerceAtLeast(100), (dm?.heightPixels ?: 2340).coerceAtLeast(100))
     }
 
-    fun setBlock(block: OverlayBlock, translatedText: String): Boolean {
-        val fullKey = "$SOURCE_OCR::${block.key}"
-        return showAt(
-            left = block.left,
-            top = block.top,
-            right = block.right,
-            bottom = block.bottom,
-            text = translatedText,
-            fullKey = fullKey,
-            sourceTag = SOURCE_OCR,
-            baseHeightPx = block.heightPx
+    /**
+     * عرض/تحديث صندوق الترجمة لمسار [trackId]. إذا كان الصندوق موجوداً يُحدَّث
+     * في مكانه (لا يُعاد إنشاؤه) — وهذا يمنع الوميض والاهتزاز.
+     *
+     * [sourceRect] هو مستطيل النص الأصلي؛ يُستخدم لتحديد موضع الصندوق القريب منه.
+     */
+    fun showOrUpdate(
+        trackId: String,
+        text: String,
+        sourceRect: OcrRect
+    ): Boolean {
+        if (text.isBlank()) return false
+        val ctx = appContext ?: return false
+        val wm = windowManager ?: return false
+
+        val (screenW, screenH) = realScreenSize()
+        val dens = density()
+        val placement = TranslatorSettings.placement
+
+        lock.withLock {
+            try {
+                val existing = entries[trackId]
+                if (existing != null) {
+                    // تحديث المحتوى والأسلوب فقط؛ الصندوق يبقى ثابتاً ما دام النص في مكانه
+                    styleTextView(existing.view, text, existing.baseHeightPx, dens)
+                    val params = existing.view.layoutParams as WindowManager.LayoutParams
+                    val box = computeBoxFor(existing, text, sourceRect, dens, screenW, screenH, placement)
+                    params.width = box.w
+                    params.x = box.x
+                    params.y = box.y
+                    existing.view.alpha = if (hiddenForCapture) 0f else 1f
+                    existing.sourceRect = sourceRect
+                    existing.overlayRect = OcrRect(box.x, box.y, box.x + box.w, box.y + box.h)
+                    existing.text = text
+                    wm.updateViewLayout(existing.view, params)
+                    return true
+                }
+
+                // إنشاء صندوق جديد (مرة واحدة لكل مسار)
+                val tv = TextView(ctx)
+                styleTextView(tv, text, sourceRect.height.coerceAtLeast(20), dens)
+                tv.maxWidth = (screenW * 0.88f).toInt()
+                tv.alpha = if (hiddenForCapture) 0f else 1f
+
+                val box = computeBoxFor(null, text, sourceRect, dens, screenW, screenH, placement)
+                val params = buildLayoutParams(box.w, box.x, box.y)
+                wm.addView(tv, params)
+                val entry = OverlayEntry(
+                    key = trackId,
+                    sourceTag = SOURCE_OCR,
+                    view = tv,
+                    sourceRect = sourceRect,
+                    overlayRect = OcrRect(box.x, box.y, box.x + box.w, box.y + box.h),
+                    baseHeightPx = sourceRect.height.coerceAtLeast(20),
+                    text = text
+                )
+                entries[trackId] = entry
+                scheduleActualRectSync(entry)
+                return true
+            } catch (e: Exception) {
+                Log.e("Overlay", "showOrUpdate failed: ${e.message}")
+                return false
+            }
+        }
+    }
+
+    private fun computeBoxFor(
+        existing: OverlayEntry?,
+        text: String,
+        sourceRect: OcrRect,
+        density: Float,
+        screenW: Int,
+        screenH: Int,
+        placement: OverlayPlacement
+    ): OverlayGeometry.Box {
+        // صناديق باقي المسارات (لتجنب التراكب)
+        val others = lock.withLock {
+            entries.values
+                .filter { it.key != existing?.key }
+                .map { OverlayGeometry.Box(it.overlayRect.left, it.overlayRect.top, it.overlayRect.width, it.overlayRect.height) }
+        }
+        return OverlayGeometry.computeBox(
+            source = sourceRect,
+            text = text,
+            density = density,
+            fontScale = TranslatorSettings.fontScale,
+            screenW = screenW,
+            screenH = screenH,
+            placement = placement,
+            existing = others
         )
     }
 
+    /** عرض صندوق بنص محدد عند حدود معينة (يُستخدم من خدمة إمكانية الوصول). */
     fun showAtBounds(
         left: Int,
         top: Int,
@@ -105,111 +178,59 @@ object ArabicOverlayManager {
         rawKey: String,
         sourceTag: String = SOURCE_ACC
     ): Boolean {
-        val fullKey = "$sourceTag::$rawKey"
-        return showAt(
-            left = left,
-            top = top,
-            right = right,
-            bottom = bottom,
-            text = text,
-            fullKey = fullKey,
-            sourceTag = sourceTag,
-            baseHeightPx = (bottom - top).coerceAtLeast(20)
-        )
+        val rect = OcrRect(left, top, right, bottom)
+        return showOrUpdateAt(rect, text, "$sourceTag::$rawKey", sourceTag)
     }
 
-    private fun showAt(
-        left: Int,
-        top: Int,
-        right: Int,
-        bottom: Int,
-        text: String,
-        fullKey: String,
-        sourceTag: String,
-        baseHeightPx: Int
-    ): Boolean {
+    private fun showOrUpdateAt(rect: OcrRect, text: String, key: String, sourceTag: String): Boolean {
+        if (text.isBlank()) return false
         val ctx = appContext ?: return false
         val wm = windowManager ?: return false
-        if (text.isBlank()) return false
-        val srcW = (right - left).coerceAtLeast(1)
-        val srcH = (bottom - top).coerceAtLeast(1)
-        if (srcW < 18 || srcH < 10) return false
-
         val (screenW, screenH) = realScreenSize()
         val dens = density()
-        val placement = TranslatorSettings.placement
-        val isRtl = TranslatorSettings.isRtlLanguage(TranslatorSettings.targetLang) ||
-            TextDetector.isMostlyArabic(text)
-
-        val minOverlayW = (44 * dens).toInt().coerceAtMost(screenW)
-        val maxOverlayW = (screenW * 0.94f).toInt().coerceAtLeast(minOverlayW)
-        val desiredW = maxOf(srcW + (12 * dens).toInt(), estimateMinWidthPx(text, dens, maxOverlayW))
-            .coerceIn(minOverlayW, maxOverlayW)
-
-        val isShortLabel = text.length <= 24 && !text.contains('\n')
-        val maxX = (screenW - desiredW).coerceAtLeast(0)
-        val targetX = when {
-            isShortLabel -> (((left + right) - desiredW) / 2).coerceIn(0, maxX)
-            isRtl -> (right - desiredW + (6 * dens).toInt()).coerceIn(0, maxX)
-            else -> (left - (6 * dens).toInt()).coerceIn(0, maxX)
-        }
-
-        val targetY = when (placement) {
-            OverlayPlacement.OVER -> (top - (3 * dens).toInt()).coerceIn(0, (screenH - srcH).coerceAtLeast(0))
-            OverlayPlacement.BELOW -> {
-                val belowY = bottom + (4 * dens).toInt()
-                if (belowY + (28 * dens).toInt() <= screenH) {
-                    belowY
-                } else {
-                    (top - (34 * dens).toInt()).coerceIn(0, (screenH - 28).coerceAtLeast(0))
-                }
-            }
-        }
-
-        val estimatedH = maxOf(srcH, (30 * dens).toInt())
-        val targetRect = OcrRect(targetX, targetY, (targetX + desiredW).coerceAtMost(screenW), (targetY + estimatedH).coerceAtMost(screenH))
-        val sourceRect = OcrRect(left, top, right, bottom)
 
         lock.withLock {
             try {
-                val existing = entries[fullKey]
+                val existing = entries[key]
                 if (existing != null) {
-                    styleTextView(existing.view, text, baseHeightPx, dens, isRtl)
+                    styleTextView(existing.view, text, existing.baseHeightPx, dens)
                     val params = existing.view.layoutParams as WindowManager.LayoutParams
-                    params.width = desiredW
-                    params.x = targetX
-                    params.y = targetY
-                    existing.view.alpha = if (hiddenForCapture) 0f else 1f
-                    existing.sourceRect = sourceRect
-                    existing.overlayRect = targetRect
-                    existing.baseHeightPx = baseHeightPx
+                    val box = OverlayGeometry.computeBox(
+                        source = rect, text = text, density = dens,
+                        fontScale = TranslatorSettings.fontScale,
+                        screenW = screenW, screenH = screenH,
+                        placement = TranslatorSettings.placement,
+                        existing = entries.values
+                            .filter { it.key != key }
+                            .map { OverlayGeometry.Box(it.overlayRect.left, it.overlayRect.top, it.overlayRect.width, it.overlayRect.height) }
+                    )
+                    params.width = box.w
+                    params.x = box.x
+                    params.y = box.y
+                    existing.overlayRect = OcrRect(box.x, box.y, box.x + box.w, box.y + box.h)
                     existing.text = text
                     wm.updateViewLayout(existing.view, params)
-                    scheduleActualRectSync(existing)
                     return true
                 }
-
                 val tv = TextView(ctx)
-                styleTextView(tv, text, baseHeightPx, dens, isRtl)
-                tv.maxWidth = maxOverlayW
-                tv.alpha = if (hiddenForCapture) 0f else 1f
-
-                val params = buildLayoutParams(desiredW, targetX, targetY)
-                wm.addView(tv, params)
-                val entry = OverlayEntry(
-                    key = fullKey,
-                    sourceTag = sourceTag,
-                    view = tv,
-                    sourceRect = sourceRect,
-                    overlayRect = targetRect,
-                    baseHeightPx = baseHeightPx,
-                    text = text
+                styleTextView(tv, text, rect.height.coerceAtLeast(20), dens)
+                val box = OverlayGeometry.computeBox(
+                    source = rect, text = text, density = dens,
+                    fontScale = TranslatorSettings.fontScale,
+                    screenW = screenW, screenH = screenH,
+                    placement = TranslatorSettings.placement
                 )
-                entries[fullKey] = entry
-                scheduleActualRectSync(entry)
+                val params = buildLayoutParams(box.w, box.x, box.y)
+                wm.addView(tv, params)
+                entries[key] = OverlayEntry(
+                    key = key, sourceTag = sourceTag, view = tv,
+                    sourceRect = rect,
+                    overlayRect = OcrRect(box.x, box.y, box.x + box.w, box.y + box.h),
+                    baseHeightPx = rect.height.coerceAtLeast(20), text = text
+                )
                 return true
             } catch (e: Exception) {
-                Log.e("Overlay", "showAt failed: ${e.message}")
+                Log.e("Overlay", "showAtBounds failed: ${e.message}")
                 return false
             }
         }
@@ -223,10 +244,9 @@ object ArabicOverlayManager {
                 if (w > 0 && h > 0) {
                     val loc = IntArray(2)
                     entry.view.getLocationOnScreen(loc)
-                    val actual = OcrRect(loc[0], loc[1], loc[0] + w, loc[1] + h)
                     lock.withLock {
                         if (entries[entry.key] === entry) {
-                            entry.overlayRect = actual
+                            entry.overlayRect = OcrRect(loc[0], loc[1], loc[0] + w, loc[1] + h)
                         }
                     }
                 }
@@ -234,11 +254,11 @@ object ArabicOverlayManager {
         }
     }
 
-    private fun styleTextView(tv: TextView, text: String, baseHeightPx: Int, dens: Float, isRtl: Boolean) {
-        if (tv.text.toString() != text) {
-            tv.text = text
-        }
+    private fun styleTextView(tv: TextView, text: String, baseHeightPx: Int, dens: Float) {
+        if (tv.text.toString() != text) tv.text = text
         tv.setTextColor(Color.WHITE)
+        val isRtl = TranslatorSettings.isRtlLanguage(TranslatorSettings.targetLang) ||
+            TextDetector.isMostlyArabic(text)
         tv.textDirection = if (isRtl) View.TEXT_DIRECTION_RTL else View.TEXT_DIRECTION_LTR
         tv.layoutDirection = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         tv.gravity = Gravity.CENTER_VERTICAL or if (text.length > 40) {
@@ -253,13 +273,11 @@ object ArabicOverlayManager {
         val padV = (3 * dens).toInt()
         tv.setPadding(padH, padV, padH, padV)
 
-        // تحجيم الخط بناءً على ارتفاع السطر الأصلي × اختيار المستخدم
         val approxLines = maxOf(1, (text.length / 42) + 1)
         val singleLineH = (baseHeightPx.toFloat() / approxLines).coerceAtLeast(16f * dens * 0.65f)
         val baseSp = (singleLineH / dens * 0.85f).coerceIn(11f, 22f)
         val scaledSp = (baseSp * TranslatorSettings.fontScale).coerceIn(10f, 34f)
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, scaledSp)
-
         tv.background = createOverlayBackground(dens, TranslatorSettings.bgOpacity)
     }
 
@@ -272,13 +290,6 @@ object ArabicOverlayManager {
             setColor(Color.argb(alpha, 12, 16, 22))
             setStroke((1f * dens).toInt().coerceAtLeast(1), Color.argb(strokeAlpha, 255, 255, 255))
         }
-    }
-
-    private fun estimateMinWidthPx(text: String, dens: Float, maxW: Int): Int {
-        // عرض مبدئي معقول للنص العربي حسب حجم الخط
-        val approxCharW = 8.2f * dens * TranslatorSettings.fontScale
-        val raw = (text.length.coerceAtMost(38) * approxCharW + 18 * dens).toInt()
-        return raw.coerceIn((44 * dens).toInt(), maxW)
     }
 
     private fun buildLayoutParams(width: Int, x: Int, y: Int): WindowManager.LayoutParams {
@@ -310,76 +321,51 @@ object ArabicOverlayManager {
         return params
     }
 
-    /**
-     * إعادة تنسيق جميع النوافذ الظاهرة فوراً عند تغيير حجم الخط أو الشفافية من الإعدادات.
-     */
+    /** إعادة تطبيق إعدادات الحجم/الشفافية على الصناديق النشطة (دون إعادة إنشائها). */
     fun applySettingsToActiveOverlays() {
         val dens = density()
         val wm = windowManager ?: return
         lock.withLock {
-            val isRtl = TranslatorSettings.isRtlLanguage(TranslatorSettings.targetLang)
             for (entry in entries.values) {
                 try {
-                    val rtl = isRtl || TextDetector.isMostlyArabic(entry.text)
-                    styleTextView(entry.view, entry.text, entry.baseHeightPx, dens, rtl)
+                    styleTextView(entry.view, entry.text, entry.baseHeightPx, dens)
                     wm.updateViewLayout(entry.view, entry.view.layoutParams)
                 } catch (_: Exception) {}
             }
         }
     }
 
-    /**
-     * إخفاء/إظهار لحظي للنوافذ باستخدام alpha لتجنب إعادة تخطيط الشاشة عند التقاط إطار OCR نظيف.
-     */
+    /** إخفاء/إظهار لحظي للنوافذ (alpha) لالتقاط إطار نظيف. */
     fun setHiddenForCapture(hidden: Boolean) {
         hiddenForCapture = hidden
         val targetAlpha = if (hidden) 0f else 1f
         lock.withLock {
             for (entry in entries.values) {
                 try {
-                    if (entry.view.alpha != targetAlpha) {
-                        entry.view.alpha = targetAlpha
-                    }
+                    if (entry.view.alpha != targetAlpha) entry.view.alpha = targetAlpha
                 } catch (_: Exception) {}
             }
         }
     }
 
-    /**
-     * قائمة مستطيلات النوافذ الحالية (المصدر + الترجمة) لاستثنائها من حساب تغيّر الإطارات.
-     */
+    /** مستطيلات الصناديق النشطة (تُستخدم لتجاهل مناطق النوافذ في كشف تغيّر الإطارات). */
     fun getActiveRects(): List<OcrRect> = lock.withLock {
-        val out = ArrayList<OcrRect>(entries.size * 2)
-        for (entry in entries.values) {
-            out.add(entry.overlayRect)
-            out.add(entry.sourceRect)
-        }
+        val out = ArrayList<OcrRect>(entries.size)
+        for (entry in entries.values) out.add(entry.overlayRect)
         out
     }
 
-    /**
-     * الاحتفاظ بنوافذ OCR الموجودة في currentRawKeys فقط وإزالة ما اختفى من الشاشة.
-     * لا تمسح نوافذ Accessibility.
-     */
-    fun retainOcr(currentRawKeys: Set<String>) {
-        val fullKeep = currentRawKeys.map { "$SOURCE_OCR::$it" }.toHashSet()
+    fun remove(trackId: String) {
         lock.withLock {
-            val toRemove = entries.values
-                .filter { it.sourceTag == SOURCE_OCR && it.key !in fullKeep }
-                .map { it.key }
-            for (k in toRemove) {
-                entries.remove(k)?.let { entry ->
-                    try { windowManager?.removeView(entry.view) } catch (_: Exception) {}
-                }
+            entries.remove(trackId)?.let { entry ->
+                try { windowManager?.removeView(entry.view) } catch (_: Exception) {}
             }
         }
     }
 
     fun removeBySource(sourceTag: String) {
         lock.withLock {
-            val toRemove = entries.values
-                .filter { it.sourceTag == sourceTag }
-                .map { it.key }
+            val toRemove = entries.values.filter { it.sourceTag == sourceTag }.map { it.key }
             for (k in toRemove) {
                 entries.remove(k)?.let { entry ->
                     try { windowManager?.removeView(entry.view) } catch (_: Exception) {}

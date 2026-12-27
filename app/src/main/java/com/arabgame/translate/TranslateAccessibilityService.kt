@@ -39,8 +39,8 @@ class TranslateAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         TranslatorSettings.init(this)
-        TranslationCache.init(this)
-        ArabicOverlayManager.init(this)
+        TranslationCacheManager.init(this)
+        OverlayManager.init(this)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         isConnected = true
         Log.i(tag, "Accessibility service connected")
@@ -92,7 +92,7 @@ class TranslateAccessibilityService : AccessibilityService() {
     private fun translateAndShow(text: String, bounds: Rect, key: String) {
         val srcLang = TranslatorSettings.sourceLang
         val dstLang = TranslatorSettings.targetLang
-        val cached = TranslationCache.get(srcLang, dstLang, text)
+        val cached = TranslationCacheManager.get(srcLang, dstLang, text)
         if (cached != null) {
             showOverlay(bounds, cached, key)
             return
@@ -102,7 +102,7 @@ class TranslateAccessibilityService : AccessibilityService() {
                 val res = Translator.translateDetailed(text, srcLang, dstLang)
                 if (res.isSuccess && !OverlayService.isRunning) {
                     val translated = res.translatedText!!
-                    TranslationCache.put(srcLang, dstLang, text, translated)
+                    TranslationCacheManager.put(srcLang, dstLang, text, translated)
                     TranslatorSettings.recordHistory(text, translated, srcLang, dstLang, res.engine)
                     showOverlay(bounds, translated, key)
                 }
@@ -114,14 +114,14 @@ class TranslateAccessibilityService : AccessibilityService() {
         mainHandler.post {
             if (OverlayService.isRunning) return@post
             try {
-                ArabicOverlayManager.showAtBounds(
+                OverlayManager.showAtBounds(
                     left = bounds.left,
                     top = bounds.top,
                     right = bounds.right,
                     bottom = bounds.bottom,
                     text = text,
                     rawKey = key,
-                    sourceTag = ArabicOverlayManager.SOURCE_ACC
+                    sourceTag = OverlayManager.SOURCE_ACC
                 )
             } catch (_: Exception) {}
         }
@@ -133,7 +133,7 @@ class TranslateAccessibilityService : AccessibilityService() {
         isConnected = false
         try { scope?.cancel() } catch (_: Exception) {}
         scope = null
-        ArabicOverlayManager.removeBySource(ArabicOverlayManager.SOURCE_ACC)
+        OverlayManager.removeBySource(OverlayManager.SOURCE_ACC)
         super.onDestroy()
     }
 }

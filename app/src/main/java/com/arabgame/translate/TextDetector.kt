@@ -18,7 +18,8 @@ data class OcrRect(
 }
 
 /**
- * صف واحد اكتشفه OCR مع إحداثياته على الشاشة.
+ * صف واحد اكتشفه OCR مع إحداثياته على الشاشة وثقة الـ OCR.
+ * [confidence] = 0f يعني «غير متاح» (يُعوّض بفحص لغوي في TextFilteringEngine).
  */
 data class OcrLine(
     val text: String,
@@ -26,7 +27,8 @@ data class OcrLine(
     val top: Int,
     val right: Int,
     val bottom: Int,
-    val blockIndex: Int = -1
+    val blockIndex: Int = -1,
+    val confidence: Float = 0f
 ) {
     val heightPx: Int get() = (bottom - top).coerceAtLeast(0)
     val widthPx: Int get() = (right - left).coerceAtLeast(0)
@@ -84,6 +86,13 @@ object TextDetector {
                     val text = cleanOcrLine(line.text)
                     if (text.length < 2) continue
                     if (box.width() <= 0 || box.height() <= 0) continue
+                    // ثقة OCR من ML Kit (قد تكون غير متاحة → 0f)
+                    val confidence = try {
+                        val c = line.confidence
+                        if (c != null && c > 0f) c else 0f
+                    } catch (_: Exception) {
+                        0f
+                    }
                     val scaled = if (shouldScale) {
                         scaleRect(
                             OcrRect(box.left, box.top, box.right, box.bottom),
@@ -102,7 +111,8 @@ object TextDetector {
                             top = scaled.top,
                             right = scaled.right,
                             bottom = scaled.bottom,
-                            blockIndex = blockIdx
+                            blockIndex = blockIdx,
+                            confidence = confidence
                         )
                     )
                 }
