@@ -140,7 +140,13 @@ class ScreenCaptureManager(private val context: Context) {
             try { bitmap.recycle() } catch (_: Exception) {}
             return
         }
-        onFrame?.invoke(bitmap)
+        // حماية: خطأ في معالجة إطار واحد لا يُوقع التطبيق (يُسجل ويُتخطى الإطار)
+        try {
+            onFrame?.invoke(bitmap)
+        } catch (e: Exception) {
+            Log.e(tag, "onFrame error: ${e.message}", e)
+            try { bitmap.recycle() } catch (_: Exception) {}
+        }
     }
 
     private fun checkAndResizeVirtualDisplay() {

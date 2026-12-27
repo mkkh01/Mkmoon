@@ -53,8 +53,12 @@ class TranslationSessionController(
     private val tracking = TextTrackingManager()
     private val processor = OcrResultProcessor(tracking)
 
-    private val scope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
-    private val translation = TranslationManager(scope) { texts, src, tgt, mode ->
+    /**
+     * نطاق العمليات: يُنشأ عند البدء ويُعاد إنشاؤه عند كل بدء جديد، لأن
+     * [stopInternal] يُلقيه. إذا بقي cancelled بعد الإيقاف، لا تعمل إعادة التشغيل.
+     */
+    private var scope: CoroutineScope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private var translation: TranslationManager = TranslationManager(scope) { texts, src, tgt, mode ->
         Translator.translateBatch(texts, src, tgt, mode)
     }
 
@@ -89,6 +93,14 @@ class TranslationSessionController(
 
     fun start(resultCode: Int, data: android.content.Intent) {
         stopInternal("")
+        // إعادة إنشاء نطاق العمليات: الإيقاف ألقى النطاق القديم، فلا تُستخدم مهمات
+        // من بدء سابق ولا يُعاد تشغيلها تلقائياً.
+        try { scope.cancel() } catch (_: Exception) {}
+        scope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        // إعادة إنشاء مدير الترجمة على النطاق الجديد (يحتفظ القديم بنطاق مُلغى).
+        translation = TranslationManager(scope) { texts, src, tgt, mode ->
+            Translator.translateBatch(texts, src, tgt, mode)
+        }
         lastSignature = null
         totalTranslated.set(0)
         totalCacheHits.set(0)
