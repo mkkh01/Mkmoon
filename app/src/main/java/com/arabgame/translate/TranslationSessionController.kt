@@ -71,6 +71,7 @@ class TranslationSessionController(
 
     private var lastSignature: FrameSignature? = null
     private var nextCaptureAtMs = 0L
+    private var lastIdleOcrMs = 0L
     private var confirmRescanAtMs = 0L
     private var lastOcrAtMs = 0L
 
@@ -104,6 +105,7 @@ class TranslationSessionController(
             Translator.translateBatch(texts, src, tgt, mode)
         }
         lastSignature = null
+        lastIdleOcrMs = 0L
         totalTranslated.set(0)
         totalCacheHits.set(0)
         lastEngine = "-"
@@ -168,6 +170,7 @@ class TranslationSessionController(
         captureSchedulerRunnable?.let { mainHandler.removeCallbacks(it) }
         captureSchedulerRunnable = null
         nextCaptureAtMs = 0L
+        lastIdleOcrMs = 0L
         housekeeperJob?.let { try { it.cancel() } catch (_: Exception) {} }
         housekeeperJob = null
         if (reason.isNotBlank()) {
@@ -248,8 +251,24 @@ class TranslationSessionController(
         // إعادة مسح للتأكيد أو تغير فعلي
         if (diff.kind == FrameChangeKind.UNCHANGED && !forced) {
             lastSignature = signature
-            scheduleNextCapture(now, idle = true)
-            try { bitmap.recycle() } catch (_: Exception) {}
+            // نصوص ساكنة (PDF / لعبة / نصوص جاهزة): فرق الإطارات لا يلتقطها
+            // لأن الشاشة لا تتغيّر. ندير مسحاً خاملاً دورياً كل IDLE_RESCAN_MS
+            // لاستكشاف النص الساكن وترجمة ما لم يُلتقط في أول مسح للمشهد.
+            // (الـ tracking + الكاش يمنعان إعادة الترجمة/الصناديق المكررة.)
+            if (now - lastIdleOcrMs < IDLE_RESCAN_MS) {
+                scheduleNextCapture(now, idle = true)
+                try { bitmap.recycle() } catch (_: Exception) {}
+                return
+            }
+            lastIdleOcrMs = now
+            // في وضع OVER ومع نوافذ: نلتقط إطاراً نظيفاً (نبضة) كي لا يقرأ OCR
+            // نصوص الصناديق العربية كمحتوى أجنبي.
+            if (detectInside) {
+                try { bitmap.recycle() } catch (_: Exception) {}
+                startPulse()
+            } else {
+                runOcr(bitmap)
+            }
             return
         }
 
@@ -308,6 +327,7 @@ class TranslationSessionController(
             return
         }
         lastOcrAtMs = now
+        lastIdleOcrMs = now
 
         val screenW = capture.captureWidth
         val screenH = capture.captureHeight
@@ -520,6 +540,8 @@ class TranslationSessionController(
         private const val IDLE_INTERVAL_MS = 900L
         /** الحد الأدنى لمعدل OCR (منع تراكم المهام). */
         private const val OCR_MIN_INTERVAL_MS = 200L
+        /** فترة إعادة المسح الخاملة لاكتشاف النصوص الساكنة (PDF/لعبة/نصوص جاهزة). */
+        private const val IDLE_RESCAN_MS = 2000L
         /** تأخير إعادة المسح لتأكيد النصوص غير المؤكدة. */
         private const val CONFIRM_RESCAN_DELAY_MS = 350L
         /** فترة المراقبة الدورية. */
