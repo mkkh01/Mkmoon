@@ -66,6 +66,8 @@ class TranslationSessionController(
     private val forceOcrNext = AtomicBoolean(false)
     private var pulsePending = false
     private var pulseRestoreRunnable: Runnable? = null
+    /** مهمة جدولة تطلب الإطار التالي في الوقت المحسوب (تُحافظ على استمرار الحلقة). */
+    private var captureSchedulerRunnable: Runnable? = null
 
     private var lastSignature: FrameSignature? = null
     private var nextCaptureAtMs = 0L
@@ -135,6 +137,8 @@ class TranslationSessionController(
             ServiceState.RUNNING,
             "تعمل الآن (${capture.captureWidth}×${capture.captureHeight}) — افتح اللعبة أو أي تطبيق"
         )
+        // إطلاق الدورة الأولى: بدون طلب الإطار الأول لا تُعالج أي إطار لاحقاً.
+        capture.requestFrame()
         Log.i(tag, "Session started")
     }
 
@@ -161,6 +165,9 @@ class TranslationSessionController(
         pulsePending = false
         pulseRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
         pulseRestoreRunnable = null
+        captureSchedulerRunnable?.let { mainHandler.removeCallbacks(it) }
+        captureSchedulerRunnable = null
+        nextCaptureAtMs = 0L
         housekeeperJob?.let { try { it.cancel() } catch (_: Exception) {} }
         housekeeperJob = null
         if (reason.isNotBlank()) {
@@ -211,6 +218,15 @@ class TranslationSessionController(
 
         if (now < nextCaptureAtMs) {
             try { bitmap.recycle() } catch (_: Exception) {}
+            // إطار وصل قبل انتهاء فترة التنظيم: أُعيد جدولة الطلب لضمان
+            // استمرار الحلقة (لا تموت إذا وصل إطار مبكراً).
+            val wait = nextCaptureAtMs - now
+            captureSchedulerRunnable?.let { mainHandler.removeCallbacks(it) }
+            val runnable = Runnable {
+                if (isRunning.get()) capture.requestFrame()
+            }
+            captureSchedulerRunnable = runnable
+            mainHandler.postDelayed(runnable, wait)
             return
         }
 
@@ -453,7 +469,16 @@ class TranslationSessionController(
     }
 
     private fun scheduleNextCapture(now: Long, idle: Boolean) {
-        nextCaptureAtMs = now + if (idle) IDLE_INTERVAL_MS else ACTIVE_INTERVAL_MS
+        val delayMs = if (idle) IDLE_INTERVAL_MS else ACTIVE_INTERVAL_MS
+        nextCaptureAtMs = now + delayMs
+        // طلب إطار عند انتهاء فترة التنظيم: بدون هذا الطلب تموت الحلقة بعد الدورة
+        // الأولى (لا يصل إطار → لا OCR → لا ترجمة). يزيل أي مهمة سابقة لتجنب تراكمها.
+        captureSchedulerRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            if (isRunning.get()) capture.requestFrame()
+        }
+        captureSchedulerRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
     }
 
     private fun buildStatusMessage(decision: FrameDecision, cacheHits: Int): String {
