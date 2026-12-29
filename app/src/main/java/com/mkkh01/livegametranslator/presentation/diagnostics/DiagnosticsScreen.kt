@@ -156,6 +156,7 @@ private fun MetricsCard(snapshot: DiagnosticsSnapshot) {
             Metric(stringResource(R.string.diag_texts), snapshot.textsDetected.toString())
             Metric(stringResource(R.string.diag_ocr_ms), "${snapshot.ocrAverageMs} ms")
             Metric("مسح كامل للشاشة", snapshot.fullScans.toString())
+            Metric("معدل التحليل التكيّفي", "${snapshot.pacingIntervalMs} ms")
             Metric("وضع المسح الحالي", snapshot.lastScanMode ?: "—")
             Metric("النموذج جاهز", if (snapshot.modelsReady) "نعم" else "لا")
             Metric(stringResource(R.string.diag_translate_ms), "${snapshot.translationAverageMs} ms")
@@ -169,6 +170,20 @@ private fun MetricsCard(snapshot: DiagnosticsSnapshot) {
             if (snapshot.lastTranslationError != null) {
                 Text(
                     "آخر خطأ ترجمة: ${snapshot.lastTranslationError}",
+                    color = LgtError,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            if (snapshot.lastIncident != null) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                Text(
+                    "آخر حادثة/عطل مسجّل:",
+                    color = LgtMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    snapshot.lastIncident,
                     color = LgtError,
                     style = MaterialTheme.typography.bodySmall,
                 )

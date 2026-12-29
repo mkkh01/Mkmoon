@@ -171,4 +171,21 @@ class TextRegionTrackerTest {
         val update = tracker.update(listOf(block("OK")), nowMs = 1_000)
         assertEquals(1, update.active.size)
     }
+
+    @Test
+    fun `the same text read twice in the same spot is not translated twice`() {
+        val tracker = TextRegionTracker()
+        val original = block("Speed Control Method", Box(100, 800, 900, 860))
+        tracker.update(listOf(original), nowMs = 1_000)
+        val second = tracker.update(listOf(original), nowMs = 1_100)
+        tracker.markRequested(second.translatable.first().id, second.translatable.first().revision)
+        tracker.applyTranslation(second.translatable.first().id, second.translatable.first().revision, "طريقة التحكم")
+
+        // A second OCR pass returns the same line with a slightly different box (region + full scan).
+        val jittered = block("Speed  Control Method", Box(98, 802, 902, 862))
+        val third = tracker.update(listOf(jittered), nowMs = 1_300)
+
+        assertEquals(1, third.active.size)
+        assertEquals(1, third.duplicatesSkipped)
+    }
 }

@@ -40,11 +40,24 @@ data class PlacedLabel(
 
 data class OverlayLayoutConfig(
     val positionMode: OverlayPositionMode = OverlayPositionMode.AT_TEXT,
-    /** Labels are never narrower/shorter than this fraction of the screen. */
+    /** Only used by the stacked bands (TOP_CENTER / BOTTOM_CENTER). */
     val minWidthFraction: Float = 0.42f,
     val minHeightFraction: Float = 0.055f,
     val maxWidthFraction: Float = 0.94f,
     val edgeMarginFraction: Float = 0.02f,
+    /**
+     * AT_TEXT only: the label covers the original text box exactly, grown by this fraction of the
+     * box height. 1.0.5 inflated every label to 42% of the screen width, which is why translations
+     * were scattered all over the page and hid each other.
+     */
+    val atTextGrowFraction: Float = 0.18f,
+    /** Screen fraction used as the smallest readable label height. */
+    val atTextMinHeightFraction: Float = 0.022f,
+    /**
+     * A label that overlaps an already placed label by more than this fraction is dropped instead
+     * of being moved: one translation per spot, never two boxes fighting over the same pixels.
+     */
+    val maxOverlapRatio: Float = 0.35f,
     /** Vertical start of the stacked "top" band. */
     val topBandFraction: Float = 0.05f,
     /** Vertical start of the stacked "bottom" band. */
@@ -92,13 +105,15 @@ object OverlayPositionMapper {
 
             val rect = when (config.positionMode) {
                 OverlayPositionMode.AT_TEXT -> {
-                    val width = maxOf(original.width, minWidth).coerceAtMost(maxWidth)
-                    val height = maxOf(original.height, minHeight)
-                    var left = original.centerX - width / 2f
-                    var top = original.centerY - height / 2f
-                    left = left.coerceIn(margin, (screenW - width - margin).coerceAtLeast(margin))
-                    val minTop = insetTopPx + margin
-                    top = top.coerceIn(minTop, (bottomLimit - height).coerceAtLeast(minTop))
+                    // Cover the English text in place: same left edge, same top edge, grown only
+                    // enough to be readable. No centring, no 42%-of-screen inflation.
+                    val grow = original.height * config.atTextGrowFraction
+                    val minReadable = screenH * config.atTextMinHeightFraction
+                    val height = maxOf(original.height + grow * 2f, minReadable)
+                    val width = original.width.coerceAtMost(maxWidth)
+                    val left = original.left.coerceIn(margin, (screenW - width - margin).coerceAtLeast(margin))
+                    val top = (original.top - grow / 2f)
+                        .coerceIn(insetTopPx + margin, (bottomLimit - height).coerceAtLeast(insetTopPx + margin))
                     FloatRect(left, top, left + width, top + height)
                 }
 
@@ -129,16 +144,37 @@ object OverlayPositionMapper {
                     )
                 }
             }
+            val clamped = rect.cloneClamped(screenW, screenH)
+            if (config.positionMode == OverlayPositionMode.AT_TEXT &&
+                overlapsExisting(result, clamped, config.maxOverlapRatio)
+            ) {
+                // Same spot already carries a translation: never stack a second one on top.
+                continue
+            }
             result.add(
                 PlacedLabel(
                     trackId = request.trackId,
                     text = request.text,
-                    rect = rect.cloneClamped(screenW, screenH),
+                    rect = clamped,
                     originalRect = original.cloneClamped(screenW, screenH),
                 ),
             )
         }
         return result
+    }
+
+    private fun overlapsExisting(placed: List<PlacedLabel>, candidate: FloatRect, maxRatio: Float): Boolean =
+        placed.any { existing -> overlapRatio(existing.rect, candidate) > maxRatio }
+
+    private fun overlapRatio(a: FloatRect, b: FloatRect): Float {
+        val left = maxOf(a.left, b.left)
+        val top = maxOf(a.top, b.top)
+        val right = minOf(a.right, b.right)
+        val bottom = minOf(a.bottom, b.bottom)
+        if (right <= left || bottom <= top) return 0f
+        val intersection = (right - left) * (bottom - top)
+        val smallest = minOf(a.width * a.height, b.width * b.height)
+        return if (smallest <= 0f) 0f else intersection / smallest
     }
 
     private fun FloatRect.cloneClamped(width: Float, height: Float): FloatRect = FloatRect(

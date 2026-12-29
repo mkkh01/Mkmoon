@@ -168,6 +168,22 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
 
         // 3) brand new regions
         for (block in unmatched) {
+            // The same text read twice in the same spot (whole-screen pass + region pass) must not
+            // create a second translation: extend the existing region instead.
+            val duplicate = tracks.values.firstOrNull { existing ->
+                nowMs - existing.lastSeenMs <= config.disappearGraceMs &&
+                    TextNormalizer.compact(existing.sourceText) == TextNormalizer.compact(block.text) &&
+                    nearSameSpot(existing.box, block.box)
+            }
+            if (duplicate != null) {
+                duplicatesSkipped++
+                tracks[duplicate.id] = duplicate.copy(
+                    box = duplicate.box.union(block.box),
+                    lastSeenMs = nowMs,
+                    observations = duplicate.observations + 1,
+                )
+                continue
+            }
             if (tracks.size >= config.maxTracks) {
                 // Only evict a region that was NOT seen in this update, so a full screen of text
                 // cannot evict itself over and over (that thrash is why v1.0.3 translated one
@@ -221,6 +237,17 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
             duplicatesSkipped = duplicatesSkipped,
             changedTexts = changedTexts,
         )
+    }
+
+    private fun nearSameSpot(a: Box, b: Box): Boolean {
+        val verticalDistance = kotlin.math.abs(a.centerY - b.centerY)
+        val allowed = maxOf(a.height, b.height, 1) * 0.7f
+        if (verticalDistance > allowed) return false
+        val overlapLeft = maxOf(a.left, b.left)
+        val overlapRight = minOf(a.right, b.right)
+        val overlap = (overlapRight - overlapLeft).coerceAtLeast(0)
+        val smallest = minOf(a.width, b.width).coerceAtLeast(1)
+        return overlap.toFloat() / smallest.toFloat() >= 0.3f
     }
 
     /** Marks that a translation request has been dispatched for [revision]. */

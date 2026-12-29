@@ -60,6 +60,8 @@ class TranslationPipeline(
     private val onUserFacingError: (String) -> Unit = {},
     /** Whole-screen re-scan period; also the upper bound on how stale a static page can be. */
     private val scanScheduler: ScanScheduler = ScanScheduler(),
+    /** Adaptive pacing: slows the capture rate down when OCR cannot keep up. */
+    private val loadGovernor: LoadGovernor = LoadGovernor(),
 ) {
     private val tracker = TextRegionTracker()
     private val changeDetector = ChangeDetector()
@@ -270,7 +272,9 @@ class TranslationPipeline(
             } finally {
                 ocrBusy.set(false)
             }
-            diagnostics.onOcrTime(System.currentTimeMillis() - ocrStarted)
+            val ocrMs = System.currentTimeMillis() - ocrStarted
+            diagnostics.onOcrTime(ocrMs)
+            loadGovernor.report(ocrMs, tracker.snapshot().count { !it.hasTranslation })
             if (recognized.isNotEmpty()) {
                 diagnostics.onTextsDetected(recognized.size)
                 diagnostics.onOcrPreview(recognized.first().text)

@@ -69,7 +69,7 @@ class TranslationCanvasView(context: Context) : View(context) {
         val newSignature = computeSignature(newLabels, settings)
         if (!force && newSignature == signature) return
         signature = newSignature
-        labels = newLabels
+        labels = if (newLabels.size > MAX_LABELS) newLabels.take(MAX_LABELS) else newLabels
         textSizeSp = settings.textSizeSp
         textColorArgb = settings.textColorArgb
         backgroundAlpha = settings.backgroundAlpha
@@ -177,6 +177,8 @@ class TranslationCanvasView(context: Context) : View(context) {
 
     companion object {
         private const val MIN_TEXT_SIZE_SP = 9f
-        private const val MAX_CACHED_LAYOUTS = 24
+        private const val MAX_CACHED_LAYOUTS = 48
+        /** Hard cap: drawing more than this on top of a game is unreadable anyway. */
+        private const val MAX_LABELS = 40
     }
 }

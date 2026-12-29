@@ -23,7 +23,8 @@ data class TranslatorSettings(
     val textColorArgb: Int = 0xFFFFFFFF.toInt(),
     val backgroundAlpha: Float = 0.72f,
     val positionMode: OverlayPositionMode = OverlayPositionMode.AT_TEXT,
-    val coverOriginal: Boolean = false,
+    /** Arabic is drawn directly over the English text, hiding it (the in-place behaviour). */
+    val coverOriginal: Boolean = true,
     val analysisFps: Int = 3,
     val captureScale: Int = 1,
     val batterySaver: Boolean = false,

@@ -38,6 +38,10 @@ data class DiagnosticsSnapshot(
     /** Short preview of the last recognised text (RAM only, shown on demand in Diagnostics). */
     val lastOcrPreview: String? = null,
     val lastError: String? = null,
+    /** Current adaptive analysis interval chosen by the load governor (ms). */
+    val pacingIntervalMs: Long = 0,
+    /** Last recorded incident/crash line, if any (helps diagnose "it stops when I open a game"). */
+    val lastIncident: String? = null,
 )
 
 /**
@@ -112,6 +116,15 @@ class DiagnosticsRepository(
 
     fun onStaleDropped(count: Int = 1) {
         _snapshot.update { it.copy(staleResultsDropped = it.staleResultsDropped + count) }
+    }
+
+    fun onPacing(intervalMs: Long) {
+        if (intervalMs == _snapshot.value.pacingIntervalMs) return
+        _snapshot.update { it.copy(pacingIntervalMs = intervalMs) }
+    }
+
+    fun onIncident(line: String) {
+        _snapshot.update { it.copy(lastIncident = line) }
     }
 
     fun onFullScan() {

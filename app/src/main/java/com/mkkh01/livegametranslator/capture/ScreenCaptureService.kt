@@ -18,6 +18,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
@@ -31,6 +32,7 @@ import com.mkkh01.livegametranslator.core.model.SessionStatus
 import com.mkkh01.livegametranslator.pipeline.FrameSnapshot
 import com.mkkh01.livegametranslator.pipeline.TranslationPipeline
 import com.mkkh01.livegametranslator.util.BitmapUtils
+import com.mkkh01.livegametranslator.util.IncidentLog
 import com.mkkh01.livegametranslator.util.Logx
 
 /**
@@ -46,6 +48,15 @@ import com.mkkh01.livegametranslator.util.Logx
 class ScreenCaptureService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * Frame conversion runs here, never on the main thread. Copying 1080x2340 pixels on the UI
+     * thread while a game is rendering was the most likely cause of the "app freezes/stops as soon
+     * as a game opens" report: it blocks the main looper long enough for an ANR.
+     */
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
+    private var lastRecreateAtMs = 0L
     private lateinit var container: AppContainer
 
     private var projection: MediaProjection? = null
@@ -62,6 +73,7 @@ class ScreenCaptureService : Service() {
     private var paused = false
     private var stopping = false
     private var foregroundStarted = false
+    private var frameErrors = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -105,8 +117,18 @@ class ScreenCaptureService : Service() {
         super.onConfigurationChanged(newConfig)
         if (projection == null || stopping) return
         mainHandler.post {
+            // Games switch to landscape on launch; debounce so a burst of callbacks does not
+            // recreate the virtual display several times (which used to be fatal).
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastRecreateAtMs < RECREATE_DEBOUNCE_MS) return@post
+            lastRecreateAtMs = now
             Logx.i("configuration changed: recreating virtual display")
-            recreateCapture()
+            try {
+                recreateCapture()
+            } catch (error: Throwable) {
+                IncidentLog.record("CONFIG", "recreate failed", error)
+                container.diagnostics.onError("تعذر إعادة ضبط الالتقاط بعد تدوير الشاشة")
+            }
         }
     }
 
@@ -174,6 +196,10 @@ class ScreenCaptureService : Service() {
                 mainHandler.post {
                     if (stopping) return@post
                     Logx.w("projection stopped by system")
+                    IncidentLog.record(
+                        "PROJECTION",
+                        "stopped by the system while ${if (paused) "paused" else "running"}",
+                    )
                     container.captureController.onCaptureFailed(
                         SessionError.PROJECTION_STOPPED_BY_SYSTEM,
                         getString(R.string.error_projection_stopped),
@@ -242,6 +268,18 @@ class ScreenCaptureService : Service() {
         pipeline = null
         container.overlayManager.detach()
         container.overlayManager.clearTranslations()
+        runCatching { captureThread?.quitSafely() }
+        captureThread = null
+        captureHandler = null
+    }
+
+    private fun ensureCaptureThread(): Handler {
+        captureHandler?.let { return it }
+        val thread = HandlerThread("LGT-capture").also { it.start() }
+        captureThread = thread
+        val handler = Handler(thread.looper)
+        captureHandler = handler
+        return handler
     }
 
     // ------------------------------------------------------------------ capture
@@ -259,7 +297,7 @@ class ScreenCaptureService : Service() {
 
         val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 3)
         imageReader = reader
-        reader.setOnImageAvailableListener({ r -> onImageAvailable(r) }, mainHandler)
+        reader.setOnImageAvailableListener({ r -> onImageAvailable(r) }, ensureCaptureThread())
 
         virtualDisplay = currentProjection.createVirtualDisplay(
             "LGT-capture",
@@ -295,17 +333,24 @@ class ScreenCaptureService : Service() {
 
         try {
             if (paused || stopping) return
-            val interval = container.settingsState.value.analysisIntervalMs
+            // The governor slows us down automatically when OCR cannot keep up (games).
+            val settingsInterval = container.settingsState.value.analysisIntervalMs
+            val governorInterval = container.loadGovernor.recommendedIntervalMs()
+            val interval = maxOf(settingsInterval, governorInterval)
             val now = SystemClock.elapsedRealtime()
             if (now - lastFrameAtMs < interval) return
             lastFrameAtMs = now
 
             val bitmap = BitmapUtils.imageToBitmap(image) ?: return
             container.diagnostics.onFrameCaptured()
+            container.diagnostics.onPacing(governorInterval)
             pipeline?.submit(FrameSnapshot(bitmap = bitmap, capturedAtMs = System.currentTimeMillis()))
                 ?: run { if (!bitmap.isRecycled) bitmap.recycle() }
         } catch (error: Throwable) {
             Logx.w("frame conversion failed", error)
+            if (frameErrors++ < MAX_LOGGED_FRAME_ERRORS) {
+                IncidentLog.record("FRAME", "conversion failed", error)
+            }
         } finally {
             runCatching { image.close() }
         }
@@ -406,6 +451,8 @@ class ScreenCaptureService : Service() {
         private const val NOTIFICATION_ID = 4211
         private const val CHANNEL_SESSION = "translation_session"
         private const val MIN_CAPTURE_SIDE = 320
+        private const val RECREATE_DEBOUNCE_MS = 600L
+        private const val MAX_LOGGED_FRAME_ERRORS = 5
 
         fun startIntent(context: Context, resultCode: Int, data: Intent): Intent =
             Intent(context, ScreenCaptureService::class.java)

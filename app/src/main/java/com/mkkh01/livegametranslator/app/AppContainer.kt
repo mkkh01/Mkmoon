@@ -15,6 +15,7 @@ import com.mkkh01.livegametranslator.data.TranslatorSettings
 import com.mkkh01.livegametranslator.ocr.MlKitOcrEngine
 import com.mkkh01.livegametranslator.ocr.OcrEngine
 import com.mkkh01.livegametranslator.overlay.TranslationOverlayManager
+import com.mkkh01.livegametranslator.pipeline.LoadGovernor
 import com.mkkh01.livegametranslator.pipeline.TranslationPipeline
 import com.mkkh01.livegametranslator.translation.Languages
 import com.mkkh01.livegametranslator.translation.MlKitSourceLanguageDetector
@@ -23,6 +24,7 @@ import com.mkkh01.livegametranslator.translation.TranslationEngineFactory
 import com.mkkh01.livegametranslator.translation.TranslationException
 import com.mkkh01.livegametranslator.translation.TranslationRepository
 import com.mkkh01.livegametranslator.translation.TranslationRequest
+import com.mkkh01.livegametranslator.util.IncidentLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,6 +50,9 @@ class AppContainer(private val context: Context) {
     val overlayManager = TranslationOverlayManager(context)
     val captureController = ScreenCaptureController(context)
 
+    /** Adaptive frame pacing shared by the service (producer) and the pipeline (consumer). */
+    val loadGovernor = LoadGovernor()
+
     val settingsState: StateFlow<TranslatorSettings> = settingsDataStore.settings
         .stateIn(scope, SharingStarted.Eagerly, TranslatorSettings())
 
@@ -61,6 +66,8 @@ class AppContainer(private val context: Context) {
     private val ocrEngine: OcrEngine by lazy { MlKitOcrEngine() }
 
     init {
+        // A crash from the previous run is the most useful thing we can show after a restart.
+        IncidentLog.lastIncident?.let { diagnostics.onIncident(it) }
         scope.launch {
             settingsState
                 .map { it.diagnosticsLogging }
@@ -100,6 +107,7 @@ class AppContainer(private val context: Context) {
         settings = settingsState,
         scope = scope,
         onUserFacingError = ::notifyUser,
+        loadGovernor = loadGovernor,
     )
 
     /**

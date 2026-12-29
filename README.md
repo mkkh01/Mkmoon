@@ -11,11 +11,11 @@
 ## روابط
 
 - المستودع: https://github.com/mkkh01/Mkmoon
-- تحميل APK مباشرة (v1.0.5، نسخة debug، 60.3MB):
-  https://github.com/mkkh01/Mkmoon/releases/download/v1.0.5/live-game-translator-1.0.5-debug.apk
+- تحميل APK مباشرة (v1.0.6، نسخة debug، 60.3MB):
+  https://github.com/mkkh01/Mkmoon/releases/download/v1.0.6/live-game-translator-1.0.6-debug.apk
 - التحقق من سلامة الملف (SHA-256):
-  `fb09d7f65686a77737e300ea604b1f2aaf58f1abf3dff7fdc55a80dbc307b11c`
-- الملف موجود في المستودع أيضًا: `apk/live-game-translator-1.0.5-debug.apk`
+  `612105890c3a9a74b76eab2345eccda5713d5330d7993814d00022f44a735c8f`
+- الملف موجود في المستودع أيضًا: `apk/live-game-translator-1.0.6-debug.apk`
 
 > 💡 **لجودة عربية أفضل:** الإعدادات ← محرك الترجمة ← **Google Translate (إنترنت)**.
 > المحرك المحلي يعمل بلا إنترنت لكن جودته محدودة بطبيعة نموذجه الصغير. المحرك السحابي يُرسل
