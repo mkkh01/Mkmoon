@@ -127,7 +127,10 @@ fun DiagnosticsScreen(viewModel: DiagnosticsViewModel, onBack: () -> Unit) {
                             Text(event, style = MaterialTheme.typography.bodySmall, color = LgtMuted)
                         }
                     }
-                    OutlinedButton(onClick = viewModel::clearEvents) {
+                    OutlinedButton(onClick = viewModel::copyBugReport) {
+                    Text("نسخ تقرير المشكلة (أرسله للمطوّر)")
+                }
+                OutlinedButton(onClick = viewModel::clearEvents) {
                         Text(stringResource(R.string.diag_clear))
                     }
                 }
@@ -157,6 +160,7 @@ private fun MetricsCard(snapshot: DiagnosticsSnapshot) {
             Metric(stringResource(R.string.diag_ocr_ms), "${snapshot.ocrAverageMs} ms")
             Metric("مسح كامل للشاشة", snapshot.fullScans.toString())
             Metric("معدل التحليل التكيّفي", "${snapshot.pacingIntervalMs} ms")
+            Metric("تغيّر مشهد (صفحة/زووم)", snapshot.sceneChanges.toString())
             Metric("وضع المسح الحالي", snapshot.lastScanMode ?: "—")
             Metric("النموذج جاهز", if (snapshot.modelsReady) "نعم" else "لا")
             Metric(stringResource(R.string.diag_translate_ms), "${snapshot.translationAverageMs} ms")

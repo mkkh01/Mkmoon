@@ -185,6 +185,45 @@ class AppContainer(private val context: Context) {
         const val TRANSLATION_SELF_TEST_SENTENCE = "Hello, how are you today?"
     }
 
+    /**
+     * Everything needed to diagnose a failure in one paste: session state, error code, counters,
+     * incidents and the active settings. No screen content, no recognised text.
+     */
+    fun buildBugReport(): String {
+        val session = captureController.state.value
+        val diagnostics = diagnostics.snapshot.value
+        val current = settingsState.value
+        val incidents = runCatching { IncidentLog.tail(8) }.getOrDefault(emptyList())
+        return buildString {
+            appendLine("=== Live Game Translator — تقرير مشكلة ===")
+            appendLine("app: 1.0.8 (code 9)")
+            appendLine("device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
+            appendLine("session: ${session.status} code=${session.errorCode} message=${session.message}")
+            appendLine("engine=${current.engine} src=${current.sourceLanguage} dst=${current.targetLanguage} gameMode=${current.gameMode}")
+            appendLine("scan: ${current.effectiveCaptureScale} capture scale, ${current.effectiveAnalysisFps} fps")
+            appendLine("frames captured=${diagnostics.framesCaptured} analyzed=${diagnostics.framesAnalyzed} skipped=${diagnostics.framesSkipped}")
+            appendLine("ocr avg=${diagnostics.ocrAverageMs}ms fullScans=${diagnostics.fullScans} scans=${diagnostics.lastScanMode} scenes=${diagnostics.sceneChanges}")
+            appendLine("texts=${diagnostics.textsDetected} requests=${diagnostics.translationsRequested} applied=${diagnostics.translationsApplied} failed=${diagnostics.translationFailures}")
+            appendLine("pacing=${diagnostics.pacingIntervalMs}ms modelsReady=${diagnostics.modelsReady}")
+            appendLine("lastError=${diagnostics.lastError}")
+            appendLine("lastTranslationError=${diagnostics.lastTranslationError}")
+            appendLine("lastOcrPreview=${diagnostics.lastOcrPreview}")
+            appendLine("--- incidents ---")
+            if (incidents.isEmpty()) appendLine("(none)") else incidents.forEach { appendLine(it) }
+        }
+    }
+
+    fun copyBugReport() {
+        val report = buildBugReport()
+        mainHandler.post {
+            runCatching {
+                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("LGT report", report))
+            }
+        }
+        diagnostics.onIncident("تم نسخ تقرير المشكلة إلى الحافظة")
+    }
+
     fun openApp(settings: Boolean = false) {
         val intent = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)

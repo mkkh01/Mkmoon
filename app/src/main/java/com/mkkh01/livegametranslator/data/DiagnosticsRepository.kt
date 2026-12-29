@@ -29,6 +29,8 @@ data class DiagnosticsSnapshot(
     val lastTranslationError: String? = null,
     /** How many whole-screen OCR passes ran (the pass that guarantees static pages are read). */
     val fullScans: Long = 0,
+    /** Page turns / zooms / app switches detected (each one clears and re-translates the screen). */
+    val sceneChanges: Long = 0,
     /** FULL (whole screen) or REGION (only the areas that changed) for the last OCR pass. */
     val lastScanMode: String? = null,
     /** True once the translation model is downloaded and warmed up for the active pair. */
@@ -116,6 +118,10 @@ class DiagnosticsRepository(
 
     fun onStaleDropped(count: Int = 1) {
         _snapshot.update { it.copy(staleResultsDropped = it.staleResultsDropped + count) }
+    }
+
+    fun onSceneChange() {
+        _snapshot.update { it.copy(sceneChanges = it.sceneChanges + 1) }
     }
 
     fun onPacing(intervalMs: Long) {

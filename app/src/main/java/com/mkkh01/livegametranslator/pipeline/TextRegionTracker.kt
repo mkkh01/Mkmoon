@@ -90,7 +90,11 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
     private val tracks = LinkedHashMap<Long, TrackedRegion>()
     private var nextId = 1L
 
-    fun update(observations: List<OcrTextBlock>, nowMs: Long): TrackerUpdate {
+    /**
+     * @param urgent true right after a new scene appeared (page turn, zoom, another app): new
+     * regions are translated immediately instead of waiting to be observed twice.
+     */
+    fun update(observations: List<OcrTextBlock>, nowMs: Long, urgent: Boolean = false): TrackerUpdate {
         val usable = observations
             .mapNotNull { block ->
                 val text = TextNormalizer.normalize(block.text)
@@ -222,6 +226,7 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                 track.translationState == TranslationState.FAILED ->
                     nowMs >= track.nextRetryAtMs && track.attempts < config.maxAttempts
                 track.requestedRevision == track.revision -> false
+                urgent -> true
                 track.observations >= config.stabilityObservations -> true
                 nowMs - track.firstSeenMs >= config.stabilityWindowMs -> true
                 nowMs - track.firstSeenMs >= config.disappearGraceMs -> true
@@ -250,6 +255,11 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
      *  - only a real move (new line of dialogue) replaces the box.
      */
     private fun stableBox(current: Box, measured: Box): Box {
+        // Zooming the page changes the text size, not just its position: accept that immediately.
+        val zoomed = current.height > 0 &&
+            (measured.height.toFloat() / current.height.toFloat() > ZOOM_RATIO ||
+                current.height.toFloat() / measured.height.coerceAtLeast(1).toFloat() > ZOOM_RATIO)
+        if (zoomed) return measured
         val toleranceY = maxOf(MIN_JITTER_PX, current.height / 3)
         val toleranceX = maxOf(MIN_JITTER_PX, current.width / 10)
         val dy = kotlin.math.abs(current.centerY - measured.centerY)
@@ -324,5 +334,7 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
     private companion object {
         const val MIN_JITTER_PX = 6
         const val SMOOTHING = 0.4f
+        /** A line that becomes 40 % taller/shorter is a zoom change, not OCR noise. */
+        const val ZOOM_RATIO = 1.4f
     }
 }

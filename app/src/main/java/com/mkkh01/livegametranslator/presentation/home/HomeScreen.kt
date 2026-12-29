@@ -133,6 +133,7 @@ fun HomeScreen(
             SessionCard(
                 status = session.status,
                 message = session.message,
+                errorCode = session.errorCode?.name,
                 overlayGranted = overlayGranted,
                 onStart = {
                     if (overlayGranted) {
@@ -216,6 +217,7 @@ fun HomeScreen(
 private fun SessionCard(
     status: SessionStatus,
     message: String?,
+    errorCode: String?,
     overlayGranted: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
@@ -278,6 +280,23 @@ private fun SessionCard(
                     }
                     if (message != null) {
                         Text(message, color = LgtError, style = MaterialTheme.typography.bodySmall)
+                    }
+                    errorCode?.let { code ->
+                        // The raw code is what makes a report actionable: it tells whether the
+                        // system stopped the capture, the permission was refused, or the service
+                        // failed to start.
+                        Text(
+                            "رمز الخطأ: $code",
+                            color = LgtMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    if (status == SessionStatus.ERROR) {
+                        Text(
+                            "افتح «التشخيص» واضغط «نسخ تقرير المشكلة» وأرسله — فيه السبب الدقيق.",
+                            color = LgtMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
             }

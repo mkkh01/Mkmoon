@@ -74,6 +74,50 @@ class ScreenCaptureService : Service() {
     private var stopping = false
     private var foregroundStarted = false
     private var frameErrors = 0
+    private var lastFrameDeliveredAtMs = 0L
+    private var watchdogRecreates = 0
+    private var forcedExtraScale = 0
+    private var overloadSinceMs = 0L
+
+    /**
+     * Watches the capture session while it runs.
+     *
+     * A game can make the projection deliver no frames at all (secure content, OEM game mode) or
+     * make the pipeline choke. Instead of freezing in an error state, the watchdog rebuilds the
+     * virtual display, and if the device is still struggling it lowers the capture resolution by
+     * itself. Only after repeated failures does it stop and report a clear reason.
+     */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (projection == null || stopping) return
+            val now = SystemClock.elapsedRealtime()
+            if (lastFrameDeliveredAtMs > 0 && now - lastFrameDeliveredAtMs > NO_FRAME_TIMEOUT_MS) {
+                watchdogRecreates++
+                IncidentLog.record("WATCHDOG", "no frames for ${now - lastFrameDeliveredAtMs} ms (attempt $watchdogRecreates)")
+                if (watchdogRecreates <= MAX_WATCHDOG_RECREATES) {
+                    runCatching { recreateCapture() }
+                    lastFrameDeliveredAtMs = now
+                } else {
+                    IncidentLog.record("WATCHDOG", "giving up: capture keeps dying (secure content or OEM block)")
+                    stopSession(reason = SessionError.UNKNOWN)
+                    return
+                }
+            }
+            val governor = container.loadGovernor
+            if (governor.recommendedIntervalMs() >= OVERLOAD_INTERVAL_MS) {
+                if (overloadSinceMs == 0L) overloadSinceMs = now
+                if (now - overloadSinceMs > OVERLOAD_PATIENCE_MS && forcedExtraScale < MAX_EXTRA_SCALE) {
+                    forcedExtraScale++
+                    overloadSinceMs = now
+                    IncidentLog.record("WATCHDOG", "device is overloaded: lowering capture resolution (extra scale $forcedExtraScale)")
+                    runCatching { recreateCapture() }
+                }
+            } else {
+                overloadSinceMs = 0L
+            }
+            mainHandler.postDelayed(this, WATCHDOG_PERIOD_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -222,6 +266,12 @@ class ScreenCaptureService : Service() {
         newPipeline.prepareModels()
 
         createCapture()
+        lastFrameDeliveredAtMs = SystemClock.elapsedRealtime()
+        watchdogRecreates = 0
+        forcedExtraScale = 0
+        overloadSinceMs = 0L
+        mainHandler.removeCallbacks(watchdog)
+        mainHandler.postDelayed(watchdog, WATCHDOG_PERIOD_MS)
         container.captureController.onServiceState(SessionStatus.RUNNING)
         container.diagnostics.setSessionStatus(SessionStatus.RUNNING)
         updateNotification()
@@ -255,6 +305,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun releaseEverything() {
+        mainHandler.removeCallbacks(watchdog)
         runCatching { imageReader?.setOnImageAvailableListener(null, null) }
         runCatching { imageReader?.close() }
         imageReader = null
@@ -290,7 +341,7 @@ class ScreenCaptureService : Service() {
         val (w, h) = currentScreenSize()
         screenWidth = w
         screenHeight = h
-        val scale = settings.effectiveCaptureScale.coerceIn(1, 3)
+        val scale = (settings.effectiveCaptureScale + forcedExtraScale).coerceIn(1, 3)
         captureWidth = (w / scale).coerceAtLeast(MIN_CAPTURE_SIDE)
         captureHeight = (h / scale).coerceAtLeast(MIN_CAPTURE_SIDE)
         val densityDpi = (resources.displayMetrics.densityDpi / scale).coerceAtLeast(120)
@@ -342,6 +393,7 @@ class ScreenCaptureService : Service() {
             lastFrameAtMs = now
 
             val bitmap = BitmapUtils.imageToBitmap(image) ?: return
+            lastFrameDeliveredAtMs = SystemClock.elapsedRealtime()
             container.diagnostics.onFrameCaptured()
             container.diagnostics.onPacing(governorInterval)
             pipeline?.submit(FrameSnapshot(bitmap = bitmap, capturedAtMs = System.currentTimeMillis()))
@@ -453,6 +505,12 @@ class ScreenCaptureService : Service() {
         private const val MIN_CAPTURE_SIDE = 320
         private const val RECREATE_DEBOUNCE_MS = 600L
         private const val MAX_LOGGED_FRAME_ERRORS = 5
+        private const val WATCHDOG_PERIOD_MS = 3_000L
+        private const val NO_FRAME_TIMEOUT_MS = 5_000L
+        private const val MAX_WATCHDOG_RECREATES = 2
+        private const val OVERLOAD_INTERVAL_MS = 780L
+        private const val OVERLOAD_PATIENCE_MS = 8_000L
+        private const val MAX_EXTRA_SCALE = 2
 
         fun startIntent(context: Context, resultCode: Int, data: Intent): Intent =
             Intent(context, ScreenCaptureService::class.java)

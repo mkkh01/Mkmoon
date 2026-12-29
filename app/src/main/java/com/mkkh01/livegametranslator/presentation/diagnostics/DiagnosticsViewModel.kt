@@ -24,6 +24,8 @@ class DiagnosticsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun clearEvents() = container.diagnostics.clearEvents()
 
+    fun copyBugReport() = container.copyBugReport()
+
     fun resetCounters() = container.diagnostics.resetCounters()
 
     /** Proves whether the translation engine works, independently of capture/OCR/overlay. */

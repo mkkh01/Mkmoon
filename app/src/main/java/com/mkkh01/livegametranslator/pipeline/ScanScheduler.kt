@@ -68,6 +68,6 @@ class ScanScheduler(
     }
 
     companion object {
-        const val DEFAULT_FULL_SCAN_INTERVAL_MS = 1_200L
+        const val DEFAULT_FULL_SCAN_INTERVAL_MS = 900L
     }
 }

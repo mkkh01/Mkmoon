@@ -7,6 +7,7 @@ import com.mkkh01.livegametranslator.data.TranslatorSettings
 import com.mkkh01.livegametranslator.detection.ChangeDetector
 import com.mkkh01.livegametranslator.detection.FramePreprocessor
 import com.mkkh01.livegametranslator.detection.RegionMerger
+import com.mkkh01.livegametranslator.detection.SceneChangeDetector
 import com.mkkh01.livegametranslator.ocr.OcrEngine
 import com.mkkh01.livegametranslator.overlay.LabelRequest
 import com.mkkh01.livegametranslator.overlay.OverlayLayoutConfig
@@ -249,6 +250,18 @@ class TranslationPipeline(
         if (regions.isNotEmpty()) diagnostics.onRegionsChanged(regions.size)
 
         applyModeSwitch(currentSettings)
+        // Page turn / zoom / other app: the old translations are worthless, drop them at once and
+        // re-read the screen immediately instead of waiting for the next scheduled pass.
+        val newScene = SceneChangeDetector.isNewScene(regions, width, height)
+        if (newScene) {
+            diagnostics.onSceneChange()
+            tracker.clear()
+            observationCache.clear()
+            overlayManager.clearTranslations()
+            scanScheduler.requestFullScan()
+            changeDetector.requestFullFrame()
+        }
+
         val plan = if (ocrBusy.get()) {
             // A pass is still running: do not advance the scheduler, just reuse the last result.
             ScanPlan(runOcr = false, fullScreen = false)
@@ -299,7 +312,7 @@ class TranslationPipeline(
         // (2 lines, then 3), which made the boxes move up/down and change size every second.
         val resolved = resolveLanguages(observations.take(MAX_TRACKED_BLOCKS), currentSettings)
         val now = System.currentTimeMillis()
-        val update = tracker.update(resolved, now)
+        val update = tracker.update(resolved, now, urgent = newScene)
         if (update.staleTranslationsDropped > 0) {
             diagnostics.onStaleDropped(update.staleTranslationsDropped)
         }

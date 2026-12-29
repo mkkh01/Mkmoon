@@ -214,4 +214,22 @@ class TextRegionTrackerTest {
         // for the anti-flicker grace period and then removed).
         assertTrue(tracker.snapshot().any { it.box == moved })
     }
+
+    @Test
+    fun `urgent mode translates the first observation immediately`() {
+        val tracker = TextRegionTracker()
+        val update = tracker.update(listOf(block("New page content")), nowMs = 1_000, urgent = true)
+        assertEquals(1, update.translatable.size)
+    }
+
+    @Test
+    fun `zoomed text updates its box immediately`() {
+        val tracker = TextRegionTracker()
+        val small = Box(100, 800, 900, 840)
+        tracker.update(listOf(block("Zoomed paragraph", small)), nowMs = 1_000)
+        tracker.update(listOf(block("Zoomed paragraph", small)), nowMs = 1_200)
+        val zoomed = Box(60, 780, 1000, 900)
+        tracker.update(listOf(block("Zoomed paragraph", zoomed)), nowMs = 1_400)
+        assertEquals(zoomed, tracker.snapshot().first().box)
+    }
 }
