@@ -1,0 +1,241 @@
+package com.mkkh01.livegametranslator.pipeline
+
+import com.mkkh01.livegametranslator.core.model.Box
+import com.mkkh01.livegametranslator.core.model.OcrTextBlock
+import com.mkkh01.livegametranslator.ocr.TextNormalizer
+
+enum class TranslationState { PENDING, READY, FAILED }
+
+/** A text region followed across frames. [revision] increments whenever the text changes. */
+data class TrackedRegion(
+    val id: Long,
+    val box: Box,
+    val sourceText: String,
+    val revision: Long,
+    val firstSeenMs: Long,
+    val lastSeenMs: Long,
+    val observations: Int,
+    val translatedText: String? = null,
+    val translationRevision: Long = 0L,
+    val translationState: TranslationState = TranslationState.PENDING,
+    val requestedRevision: Long = 0L,
+    val attempts: Int = 0,
+    val nextRetryAtMs: Long = 0L,
+    val language: String? = null,
+) {
+    val hasTranslation: Boolean
+        get() = translationState == TranslationState.READY &&
+            translationRevision == revision &&
+            !translatedText.isNullOrBlank()
+}
+
+data class TrackerConfig(
+    /** Minimum IoU to consider an OCR block as "the same region" as a tracked one. */
+    val iouMatchThreshold: Float = 0.2f,
+    /** A region must be missing for this long before its overlay is removed (anti-flicker). */
+    val disappearGraceMs: Long = 700L,
+    /** How many times a text must be observed before it is sent to translation. */
+    val stabilityObservations: Int = 2,
+    val maxTracks: Int = 10,
+    /** Similarity above which two OCR outputs are considered the same text. */
+    val sameTextSimilarity: Float = 0.9f,
+    val minLetters: Int = 3,
+    /** A text that stays on screen this long is considered stable even if it was seen once. */
+    val stabilityWindowMs: Long = 400L,
+    val maxAttempts: Int = 3,
+    val retryDelayMs: Long = 2_500L,
+)
+
+data class TrackerUpdate(
+    val active: List<TrackedRegion>,
+    /** Regions that need a translation request right now. */
+    val translatable: List<TrackedRegion>,
+    val removedIds: List<Long>,
+    val staleTranslationsDropped: Int,
+    val duplicatesSkipped: Int,
+    val changedTexts: Int,
+)
+
+enum class ApplyOutcome { APPLIED, STALE, UNKNOWN }
+
+/**
+ * Heart of the "always on" behaviour.
+ *
+ * Responsibilities:
+ *  - match OCR blocks to previously tracked screen regions (IoU),
+ *  - assign a monotonically increasing revision to every text change,
+ *  - de-duplicate OCR noise ([TextNormalizer.isPracticallySame]),
+ *  - keep an overlay alive during short detection gaps (anti-flicker grace period),
+ *  - reject translations that arrive after the text changed (stale results).
+ *
+ * Pure Kotlin, no Android dependencies, fully unit tested.
+ */
+class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
+
+    private val tracks = LinkedHashMap<Long, TrackedRegion>()
+    private var nextId = 1L
+
+    fun update(observations: List<OcrTextBlock>, nowMs: Long): TrackerUpdate {
+        val usable = observations
+            .mapNotNull { block ->
+                val text = TextNormalizer.normalize(block.text)
+                if (!TextNormalizer.isTranslatable(text, config.minLetters)) null
+                else block.copy(text = text)
+            }
+            .sortedByDescending { it.box.area }
+
+        val matched = HashMap<Long, OcrTextBlock>()
+        val unmatched = ArrayList<OcrTextBlock>()
+        for (block in usable) {
+            var bestId: Long? = null
+            var bestScore = config.iouMatchThreshold
+            for (track in tracks.values) {
+                if (matched.containsKey(track.id)) continue
+                val score = track.box.iou(block.box)
+                if (score >= bestScore) {
+                    bestScore = score
+                    bestId = track.id
+                }
+            }
+            if (bestId != null) matched[bestId] = block else unmatched.add(block)
+        }
+
+        var changedTexts = 0
+        var duplicatesSkipped = 0
+        val removed = ArrayList<Long>()
+
+        // 1) existing tracks that were seen again
+        for ((id, block) in matched) {
+            val existing = tracks[id] ?: continue
+            val sameText = TextNormalizer.isPracticallySame(
+                existing.sourceText,
+                block.text,
+                config.sameTextSimilarity,
+            )
+            val updated = if (sameText) {
+                duplicatesSkipped++
+                existing.copy(
+                    box = block.box,
+                    lastSeenMs = nowMs,
+                    observations = existing.observations + 1,
+                )
+            } else {
+                changedTexts++
+                existing.copy(
+                    box = block.box,
+                    sourceText = block.text,
+                    revision = existing.revision + 1,
+                    lastSeenMs = nowMs,
+                    observations = existing.observations + 1,
+                    translatedText = null,
+                    translationRevision = 0L,
+                    translationState = TranslationState.PENDING,
+                    requestedRevision = 0L,
+                    attempts = 0,
+                    nextRetryAtMs = 0L,
+                    language = block.detectedLanguage,
+                )
+            }
+            tracks[id] = updated
+        }
+
+        // 2) tracks that disappeared (grace period keeps the overlay stable)
+        val iterator = tracks.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (matched.containsKey(entry.key)) continue
+            if (nowMs - entry.value.lastSeenMs > config.disappearGraceMs) {
+                iterator.remove()
+                removed.add(entry.key)
+            }
+        }
+
+        // 3) brand new regions
+        for (block in unmatched) {
+            if (tracks.size >= config.maxTracks) {
+                val oldest = tracks.values.minByOrNull { it.lastSeenMs } ?: break
+                tracks.remove(oldest.id)
+                removed.add(oldest.id)
+            }
+            val id = nextId++
+            tracks[id] = TrackedRegion(
+                id = id,
+                box = block.box,
+                sourceText = block.text,
+                revision = 1L,
+                firstSeenMs = nowMs,
+                lastSeenMs = nowMs,
+                observations = 1,
+                translationState = TranslationState.PENDING,
+                language = block.detectedLanguage,
+            )
+        }
+
+        // 4) what needs a translation now
+        val translatable = tracks.values.filter { track ->
+            when {
+                track.translationState == TranslationState.READY -> false
+                // A failed translation is retried after the back-off delay, a limited number
+                // of times, regardless of the "already requested" marker.
+                track.translationState == TranslationState.FAILED ->
+                    nowMs >= track.nextRetryAtMs && track.attempts < config.maxAttempts
+                track.requestedRevision == track.revision -> false
+                track.observations >= config.stabilityObservations -> true
+                nowMs - track.firstSeenMs >= config.stabilityWindowMs -> true
+                nowMs - track.firstSeenMs >= config.disappearGraceMs -> true
+                else -> false
+            }
+        }
+
+        return TrackerUpdate(
+            active = tracks.values.toList(),
+            translatable = translatable,
+            removedIds = removed,
+            staleTranslationsDropped = 0,
+            duplicatesSkipped = duplicatesSkipped,
+            changedTexts = changedTexts,
+        )
+    }
+
+    /** Marks that a translation request has been dispatched for [revision]. */
+    fun markRequested(trackId: Long, revision: Long) {
+        val track = tracks[trackId] ?: return
+        if (track.revision != revision) return
+        tracks[trackId] = track.copy(requestedRevision = revision, attempts = track.attempts + 1)
+    }
+
+    /**
+     * Applies a translation result. Returns [ApplyOutcome.STALE] when the text changed while the
+     * request was in flight, so the overlay can never show an outdated translation.
+     */
+    fun applyTranslation(trackId: Long, revision: Long, translated: String): ApplyOutcome {
+        val track = tracks[trackId] ?: return ApplyOutcome.UNKNOWN
+        if (track.revision != revision) return ApplyOutcome.STALE
+        val text = translated.trim()
+        if (text.isEmpty()) return ApplyOutcome.STALE
+        tracks[trackId] = track.copy(
+            translatedText = text,
+            translationRevision = revision,
+            translationState = TranslationState.READY,
+        )
+        return ApplyOutcome.APPLIED
+    }
+
+    fun failTranslation(trackId: Long, revision: Long, nowMs: Long) {
+        val track = tracks[trackId] ?: return
+        if (track.revision != revision) return
+        tracks[trackId] = track.copy(
+            translationState = TranslationState.FAILED,
+            nextRetryAtMs = nowMs + config.retryDelayMs,
+        )
+    }
+
+    fun snapshot(): List<TrackedRegion> = tracks.values.toList()
+
+    fun track(trackId: Long): TrackedRegion? = tracks[trackId]
+
+    fun clear() {
+        tracks.clear()
+        nextId = 1L
+    }
+}

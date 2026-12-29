@@ -1,0 +1,156 @@
+package com.mkkh01.livegametranslator.data
+
+import com.mkkh01.livegametranslator.core.model.SessionStatus
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/** Counters shown on the diagnostics screen. Contains no screen content by default. */
+data class DiagnosticsSnapshot(
+    val sessionStatus: SessionStatus = SessionStatus.IDLE,
+    val lastFrameAtMs: Long? = null,
+    val framesCaptured: Long = 0,
+    val framesAnalyzed: Long = 0,
+    val framesSkipped: Long = 0,
+    val changedRegions: Long = 0,
+    val textsDetected: Long = 0,
+    val ocrAverageMs: Long = 0,
+    val ocrSamples: Long = 0,
+    val translationAverageMs: Long = 0,
+    val translationSamples: Long = 0,
+    val cacheHits: Long = 0,
+    val cacheMisses: Long = 0,
+    val staleResultsDropped: Long = 0,
+    val translationsApplied: Long = 0,
+    val translationFailures: Long = 0,
+    val translationsRequested: Long = 0,
+    val pendingTranslationTracks: Long = 0,
+    val lastTranslationError: String? = null,
+    /** Short preview of the last recognised text (RAM only, shown on demand in Diagnostics). */
+    val lastOcrPreview: String? = null,
+    val lastError: String? = null,
+)
+
+/**
+ * Thread-safe counters plus an optional bounded event log.
+ * The event log stays disabled unless the user enables diagnostics logging in settings.
+ */
+class DiagnosticsRepository(
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val maxEvents: Int = 80,
+) {
+    private val _snapshot = MutableStateFlow(DiagnosticsSnapshot())
+    val snapshot: StateFlow<DiagnosticsSnapshot> = _snapshot.asStateFlow()
+
+    private val _events = MutableStateFlow<List<String>>(emptyList())
+    val events: StateFlow<List<String>> = _events.asStateFlow()
+
+    @Volatile
+    var loggingEnabled: Boolean = false
+
+    fun setSessionStatus(status: SessionStatus, error: String? = null) {
+        _snapshot.update { it.copy(sessionStatus = status, lastError = error ?: it.lastError) }
+        if (error != null) log("error: $error")
+    }
+
+    fun onFrameCaptured(nowMs: Long = clock()) {
+        _snapshot.update { it.copy(framesCaptured = it.framesCaptured + 1, lastFrameAtMs = nowMs) }
+    }
+
+    fun onFrameAnalyzed() {
+        _snapshot.update { it.copy(framesAnalyzed = it.framesAnalyzed + 1) }
+    }
+
+    fun onFrameSkipped(count: Int = 1) {
+        _snapshot.update { it.copy(framesSkipped = it.framesSkipped + count) }
+    }
+
+    fun onRegionsChanged(count: Int) {
+        _snapshot.update { it.copy(changedRegions = it.changedRegions + count) }
+    }
+
+    fun onTextsDetected(count: Int) {
+        _snapshot.update { it.copy(textsDetected = it.textsDetected + count) }
+    }
+
+    fun onOcrTime(ms: Long) {
+        _snapshot.update {
+            val samples = it.ocrSamples + 1
+            val average = ((it.ocrAverageMs * it.ocrSamples) + ms) / samples
+            it.copy(ocrSamples = samples, ocrAverageMs = average)
+        }
+    }
+
+    fun onTranslationTime(ms: Long) {
+        _snapshot.update {
+            val samples = it.translationSamples + 1
+            val average = ((it.translationAverageMs * it.translationSamples) + ms) / samples
+            it.copy(translationSamples = samples, translationAverageMs = average)
+        }
+    }
+
+    fun onCacheHit() {
+        _snapshot.update { it.copy(cacheHits = it.cacheHits + 1) }
+    }
+
+    fun onCacheMiss() {
+        _snapshot.update { it.copy(cacheMisses = it.cacheMisses + 1) }
+    }
+
+    fun onStaleDropped(count: Int = 1) {
+        _snapshot.update { it.copy(staleResultsDropped = it.staleResultsDropped + count) }
+    }
+
+    fun onTranslationRequested() {
+        _snapshot.update { it.copy(translationsRequested = it.translationsRequested + 1) }
+    }
+
+    fun onPendingTracks(count: Int) {
+        _snapshot.update { it.copy(pendingTranslationTracks = count.toLong()) }
+    }
+
+    fun onOcrPreview(text: String?) {
+        val preview = text?.take(60)
+        if (preview == _snapshot.value.lastOcrPreview) return
+        _snapshot.update { it.copy(lastOcrPreview = preview) }
+    }
+
+    fun onTranslationApplied() {
+        _snapshot.update { it.copy(translationsApplied = it.translationsApplied + 1) }
+    }
+
+    fun onTranslationFailure(reason: String) {
+        _snapshot.update {
+            it.copy(
+                translationFailures = it.translationFailures + 1,
+                lastError = reason,
+                lastTranslationError = reason,
+            )
+        }
+        log("translation failed: $reason")
+    }
+
+    fun onError(message: String) {
+        _snapshot.update { it.copy(lastError = message) }
+        log("error: $message")
+    }
+
+    /** No-op unless the user enabled diagnostics logging. */
+    fun log(message: String) {
+        if (!loggingEnabled) return
+        val stamp = clock()
+        _events.update { current ->
+            val next = current + "[$stamp] $message"
+            if (next.size > maxEvents) next.takeLast(maxEvents) else next
+        }
+    }
+
+    fun clearEvents() {
+        _events.value = emptyList()
+    }
+
+    fun resetCounters() {
+        _snapshot.value = DiagnosticsSnapshot(sessionStatus = _snapshot.value.sessionStatus)
+    }
+}
