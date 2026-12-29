@@ -11,8 +11,15 @@
 ## روابط
 
 - المستودع: https://github.com/mkkh01/Mkmoon
-- تحميل APK مباشرة (v1.0.2، نسخة debug، 60.2MB):
-  https://github.com/mkkh01/Mkmoon/releases/download/v1.0.2/live-game-translator-1.0.2-debug.apk
+- تحميل APK مباشرة (v1.0.3، نسخة debug، 60.3MB):
+  https://github.com/mkkh01/Mkmoon/releases/download/v1.0.3/live-game-translator-1.0.3-debug.apk
+- التحقق من سلامة الملف (SHA-256):
+  `4ab25acb8725988bb2e2261ad4e3ce35761582bbb11e3a646385dc1bd63b2f32`
+- ملف الملف في المستودع أيضًا: `apk/live-game-translator-1.0.3-debug.apk`
+
+> ⚠️ **قبل التثبيت:** إن كان لديك إصدار قديم مثبّت (1.0.0) فأزله أولًا، لأن مفتاح التوقيع تغيّر
+> فلن يسمح أندرويد بالتحديث فوقه. إصدارا 1.0.1 و1.0.2 كانا **غير موقّعين** ولا يمكن تثبيتهما —
+> احذفهما ولا تحاول استخدامهما.
 - تقرير التسليم الكامل: [`docs/DELIVERY_REPORT.md`](docs/DELIVERY_REPORT.md)
 - القيود المعروفة: [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md)
 

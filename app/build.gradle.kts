@@ -1,3 +1,4 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -14,8 +15,8 @@ android {
         applicationId = "com.mkkh01.livegametranslator"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -28,10 +29,34 @@ android {
         vectorDrawables.useSupportLibrary = true
     }
 
+    // A stable signing key is required: an unsigned or re-signed APK is rejected by Android with
+    // "package appears to be invalid" / "app not installed".
+    // The key is NOT in Git (see .gitignore); CI falls back to the default debug signing.
+    val keystorePropertiesFile = rootProject.file("keystore.properties")
+    val keystoreProperties = Properties().apply {
+        if (keystorePropertiesFile.exists()) keystorePropertiesFile.inputStream().use { load(it) }
+    }
+    val devKeystore = file(keystoreProperties.getProperty("storeFile") ?: "../keystore/lgt-dev.jks")
+
+    signingConfigs {
+        create("dev") {
+            if (devKeystore.exists()) {
+                storeFile = devKeystore
+                storePassword = keystoreProperties.getProperty("storePassword") ?: "lgt-dev-pass"
+                keyAlias = keystoreProperties.getProperty("keyAlias") ?: "lgt-dev"
+                keyPassword = keystoreProperties.getProperty("keyPassword") ?: "lgt-dev-pass"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
             isDebuggable = true
+            if (devKeystore.exists()) signingConfig = signingConfigs.getByName("dev")
         }
         release {
             isMinifyEnabled = true

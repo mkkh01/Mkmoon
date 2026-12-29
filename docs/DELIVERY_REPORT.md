@@ -1,4 +1,4 @@
-# تقرير التسليم — Live Game Translator 1.0.1
+# تقرير التسليم — Live Game Translator 1.0.3
 
 تاريخ البناء: 2026-12-29 — بيئة البناء: Linux x86_64، JDK 21 (Temurin)، Gradle 8.14.9،
 AGP 8.13.2، Kotlin 2.2.21، Android SDK 36 / build-tools 36.0.0.
@@ -18,26 +18,33 @@ AGP 8.13.2، Kotlin 2.2.21، Android SDK 36 / build-tools 36.0.0.
 | طبقة Overlay فوق اللعبة | ✅ | `overlay/TranslationOverlayManager.kt` + `TranslationCanvasView.kt` |
 | منع الوميض/التكرار/النتائج القديمة | ✅ | `pipeline/TextRegionTracker.kt` (revision ids + grace) |
 | إعدادات اللغة والأداء والمظهر | ✅ | `presentation/settings/**` + DataStore |
-| اختبارات آلية | ✅ 49 اختبار وحدة (كلها ناجحة) | `app/src/test/**` |
+| اختبارات آلية | ✅ 53 اختبار وحدة (كلها ناجحة) | `app/src/test/**` |
 | اختبارات يدوية موثقة | ✅ خطة جاهزة (لم تُنفّذ: لا جهاز) | `docs/TEST_PLAN.md` |
 | تعليمات البناء والتشغيل | ✅ | `README.md`, `docs/BUILD_AND_RELEASE.md`, `docs/TROUBLESHOOTING.md` |
-| APK نهائي | ✅ | `apk/live-game-translator-1.0.0-debug.apk` |
+| APK نهائي | ✅ موقّع ومتحقَّق منه | `apk/live-game-translator-1.0.3-debug.apk` |
 
 ## 2. APK
 
 | الخاصية | القيمة |
 |---|---|
-| المسار في المستودع | `apk/live-game-translator-1.0.1-debug.apk` |
+| المسار في المستودع | `apk/live-game-translator-1.0.3-debug.apk` |
 | مسار مخرجات Gradle | `app/build/outputs/apk/debug/app-debug.apk` |
-| الحجم | 63,143,821 بايت (≈60.2 MB) |
-| MD5 | `897a82f83112852c35cb61acf7b4d2c7` |
-| نوع البناء | **debug**، موقّع بمفتاح Android Debug |
-| بصمة الشهادة (SHA-256) | `5d77297a9e92516060b05b8651d647a0d9ffbfa2479e99faf7c1eb882fc5fc18` |
+| الحجم | 63,209,821 بايت (≈60.3 MB) |
+| MD5 | `286a905f337a208f81afac8e64bcb003` |
+| SHA-256 | `4ab25acb8725988bb2e2261ad4e3ce35761582bbb11e3a646385dc1bd63b2f32` |
+| نوع البناء | **debug** (isDebuggable) موقّع بمفتاح المشروع الثابت `lgt-dev` |
+| مخططات التوقيع | **V2 ✅ + V3 ✅** (V1 غير مطلوب: minSdk 26) — `apksigner verify` ⇒ **Verifies** |
+| بصمة الشهادة (SHA-256) | `48754d24fdcbd18b4c60dff39960f7afee37e49c4061f80f97d81a918aa2e52f` |
+| الشهادة | `CN=Live Game Translator Dev, OU=Personal, O=mkkh01, L=Tripoli, C=LY` |
 | الحزمة | `com.mkkh01.livegametranslator` |
-| versionName / versionCode | 1.0.1 / 2 |
+| versionName / versionCode | 1.0.3 / 4 |
 | minSdk / targetSdk / compileSdk | 26 / 36 / 36 |
 | ABI | arm64-v8a + armeabi-v7a (حُذفت x86 لتقليل الحجم) |
-| تحقّق | `aapt2 dump badging` + `apksigner verify` نجحا (التوقيع صالح) |
+| تحقّق | `apksigner verify -v --print-certs` ✅ + `zipalign -c 4` ✅ + `unzip -t` ✅ |
+
+> **تصحيح خطأ سابق:** الإصداران 1.0.1 و1.0.2 كانا **غير موقّعين** لأن بيئة البناء لم تحتوِ
+> مفتاح debug، فرفض أندرويد تثبيتهما («الحزمة تبدو غير صالحة»). لا يمكن إصلاحهما — أُعيد البناء
+> بالتوقيع الصحيح في 1.0.3، وتلك الإصدارات يجب حذفها/تجاهلها.
 
 > **لماذا debug؟** نسخة release تحتاج keystore خاصًا بك، ولا يجوز وضع كلمات مروره في المستودع.
 > الخطوات في `docs/BUILD_AND_RELEASE.md`. نسخة debug صالحة للتثبيت والاختبار على هاتفك.

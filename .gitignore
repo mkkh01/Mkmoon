@@ -19,3 +19,7 @@ secrets.properties
 # OS noise
 .DS_Store
 Thumbs.db
+
+# Signing material (test key) — kept out of Git on purpose
+keystore/
+keystore.properties
