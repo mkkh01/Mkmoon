@@ -8,6 +8,7 @@ import com.mkkh01.livegametranslator.detection.ChangeDetector
 import com.mkkh01.livegametranslator.detection.FramePreprocessor
 import com.mkkh01.livegametranslator.detection.RegionMerger
 import com.mkkh01.livegametranslator.ocr.OcrEngine
+import com.mkkh01.livegametranslator.ocr.ParagraphMerger
 import com.mkkh01.livegametranslator.overlay.LabelRequest
 import com.mkkh01.livegametranslator.overlay.OverlayLayoutConfig
 import com.mkkh01.livegametranslator.overlay.OverlayPositionMapper
@@ -19,6 +20,7 @@ import com.mkkh01.livegametranslator.translation.TranslationException
 import com.mkkh01.livegametranslator.translation.TranslationRepository
 import com.mkkh01.livegametranslator.translation.TranslationRequest
 import com.mkkh01.livegametranslator.util.Logx
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The continuous translation engine:
@@ -67,6 +70,9 @@ class TranslationPipeline(
     private var worker: Job? = null
     private var pixelBuffer: IntArray? = null
     private var lumaBuffer: ByteArray? = null
+
+    /** Guarantees a single OCR pass at a time: a busy game must not pile up work (1.0.5 crash fix). */
+    private val ocrBusy = AtomicBoolean(false)
 
     /** Cached OCR->language mapping; language identification on 40 blocks per frame is wasteful. */
     private val languageCache = HashMap<String, String>()
@@ -193,6 +199,18 @@ class TranslationPipeline(
             }
             try {
                 process(frame)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (outOfMemory: OutOfMemoryError) {
+                // Never let a big game kill the whole app: drop the buffers we can rebuild.
+                Logx.e("out of memory in pipeline, shedding buffers", outOfMemory)
+                pixelBuffer = null
+                lumaBuffer = null
+                tracker.clear()
+                observationCache.clear()
+                changeDetector.reset()
+                scanScheduler.reset()
+                diagnostics.onError("ذاكرة غير كافية: تم تحرير المخازن وإعادة البدء")
             } catch (error: Throwable) {
                 Logx.e("pipeline frame failed", error)
                 diagnostics.onError(error.message ?: "pipeline error")
@@ -225,8 +243,17 @@ class TranslationPipeline(
         diagnostics.onFrameAnalyzed()
         if (regions.isNotEmpty()) diagnostics.onRegionsChanged(regions.size)
 
-        val plan = scanScheduler.decide(System.currentTimeMillis(), regions.size)
-        val freshBlocks: List<OcrTextBlock> = if (plan.runOcr) {
+        val plan = if (ocrBusy.get()) {
+            // A pass is still running: do not advance the scheduler, just reuse the last result.
+            ScanPlan(runOcr = false, fullScreen = false)
+        } else {
+            scanScheduler.decide(System.currentTimeMillis(), regions.size)
+        }
+        // If a previous pass is still running (slow device, busy game) skip this one instead of
+        // queueing another: overlapping ML Kit calls were the main source of memory pressure and
+        // of the app dying when a game started.
+        val runOcr = plan.runOcr && ocrBusy.compareAndSet(false, true)
+        val freshBlocks: List<OcrTextBlock> = if (runOcr) {
             val ocrStarted = System.currentTimeMillis()
             val recognized = try {
                 if (plan.fullScreen) {
@@ -240,6 +267,8 @@ class TranslationPipeline(
                 Logx.w("ocr failed: ${error.message}")
                 diagnostics.onError(error.message ?: "ocr failed")
                 emptyList()
+            } finally {
+                ocrBusy.set(false)
             }
             diagnostics.onOcrTime(System.currentTimeMillis() - ocrStarted)
             if (recognized.isNotEmpty()) {
@@ -253,9 +282,12 @@ class TranslationPipeline(
 
         // The tracker is updated on EVERY frame (cached blocks on skipped frames), which is what
         // lets static content reach its stability threshold and stay translated.
-        val observations = observationCache.onAnalyzed(plan.runOcr, freshBlocks)
+        val observations = observationCache.onAnalyzed(runOcr, freshBlocks)
 
-        val resolved = resolveLanguages(observations, currentSettings)
+        // Whole lines -> whole paragraphs, so the translator sees complete sentences (much better
+        // Arabic) and the overlay stops flickering line by line.
+        val paragraphs = ParagraphMerger.merge(observations).take(MAX_TRACKED_BLOCKS)
+        val resolved = resolveLanguages(paragraphs, currentSettings)
         val now = System.currentTimeMillis()
         val update = tracker.update(resolved, now)
         if (update.staleTranslationsDropped > 0) {
@@ -344,6 +376,10 @@ class TranslationPipeline(
                             diagnostics.onStaleDropped()
                         }
                     }
+                } catch (cancellation: CancellationException) {
+                    // Stopping the session cancels in-flight translations: that is not an error and
+                    // must not be reported to the user ("StandaloneCoroutine was cancelled").
+                    throw cancellation
                 } catch (error: Throwable) {
                     Logx.w("translation failed: ${error.message}")
                     diagnostics.onTranslationFailure(error.message ?: "unknown")
@@ -390,6 +426,7 @@ class TranslationPipeline(
 
     companion object {
         const val MAX_CONCURRENT_TRANSLATIONS = 3
+        private const val MAX_TRACKED_BLOCKS = 60
         private const val MAX_LANGUAGE_CACHE = 400
         private const val MIN_RENDER_INTERVAL_MS = 50L
         const val WARM_UP_SENTENCE = "Hello"

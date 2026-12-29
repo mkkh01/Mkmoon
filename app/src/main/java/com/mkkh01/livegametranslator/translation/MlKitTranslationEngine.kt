@@ -7,6 +7,7 @@ import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.mkkh01.livegametranslator.util.awaitResult
 import com.mkkh01.livegametranslator.util.awaitUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -55,6 +56,8 @@ class MlKitTranslationEngine : TranslationEngine {
             }
             try {
                 translator.translate(request.text).awaitResult()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
             } catch (error: Throwable) {
                 throw TranslationException("TRANSLATE_FAILED", "فشلت الترجمة", error)
             }

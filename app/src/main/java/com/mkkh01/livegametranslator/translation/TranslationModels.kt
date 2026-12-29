@@ -12,6 +12,8 @@ data class TranslationResult(
     val text: String,
     val engineId: String,
     val fromCache: Boolean = false,
+    /** True when the preferred engine failed and a lower-quality fallback produced this text. */
+    val degraded: Boolean = false,
 )
 
 /** Pluggable translation backend. */

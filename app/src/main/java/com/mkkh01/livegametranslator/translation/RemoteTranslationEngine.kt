@@ -1,6 +1,7 @@
 package com.mkkh01.livegametranslator.translation
 
 import com.mkkh01.livegametranslator.util.Logx
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -63,6 +64,8 @@ class RemoteTranslationEngine(
                     throw TranslationException("EMPTY_RESULT", "نتيجة ترجمة فارغة")
                 }
                 TranslationResult(text = translated.trim(), engineId = id)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
             } catch (error: TranslationException) {
                 throw error
             } catch (error: IOException) {

@@ -61,6 +61,8 @@
     <string name="settings_translation">الترجمة</string>
     <string name="translation_engine">محرك الترجمة</string>
     <string name="engine_ondevice">ترجمة محلية على الجهاز (ML Kit)</string>
+    <string name="engine_google">Google Translate (إنترنت) — جودة عربية أفضل بكثير</string>
+    <string name="engine_google_hint">يُرسل النص المُستخرج فقط (لا صور الشاشة) إلى خدمة ترجمة Google. لا يوجد مفتاح API داخل التطبيق. عند انقطاع الإنترنت يعود تلقائيًا إلى المحرك المحلي.</string>
     <string name="engine_remote">خادم ترجمة خاص بك (LibreTranslate)</string>
     <string name="engine_ondevice_hint">تعمل دون إنترنت بعد تنزيل نموذج اللغة مرة واحدة. لا تغادر النصوص جهازك.</string>
     <string name="engine_remote_hint">تُرسل النصوص المستخرجة فقط (وليس صور الشاشة) إلى خادمك.</string>

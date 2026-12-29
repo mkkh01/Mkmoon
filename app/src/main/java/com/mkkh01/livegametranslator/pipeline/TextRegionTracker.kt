@@ -23,17 +23,30 @@ data class TrackedRegion(
     val nextRetryAtMs: Long = 0L,
     val language: String? = null,
 ) {
+    /**
+     * True when something can be drawn for this region.
+     *
+     * Note: the previous translation is kept on screen while a newer revision is being translated.
+     * Clearing it (the 1.0.4 behaviour) made the overlay blink: text -> empty -> new text within a
+     * few hundred milliseconds, which the user reported as flickering.
+     */
     val hasTranslation: Boolean
-        get() = translationState == TranslationState.READY &&
-            translationRevision == revision &&
-            !translatedText.isNullOrBlank()
+        get() = !translatedText.isNullOrBlank()
+
+    /** True when the drawn translation belongs to the current text revision. */
+    val isTranslationUpToDate: Boolean
+        get() = translationState == TranslationState.READY && translationRevision == revision
 }
 
 data class TrackerConfig(
     /** Minimum IoU to consider an OCR block as "the same region" as a tracked one. */
     val iouMatchThreshold: Float = 0.2f,
-    /** A region must be missing for this long before its overlay is removed (anti-flicker). */
-    val disappearGraceMs: Long = 700L,
+    /**
+     * A region must be missing for this long before its overlay is removed (anti-flicker).
+     * Raised to 1.5 s in 1.0.5: a single whole-screen OCR pass can miss one line by accident, and
+     * the old 700 ms grace deleted the translation and redrew it a frame later.
+     */
+    val disappearGraceMs: Long = 1_500L,
     /** How many times a text must be observed before it is sent to translation. */
     val stabilityObservations: Int = 2,
     /** Upper bound of tracked regions. A full PDF page or a launcher grid can hold ~40 texts. */
@@ -129,8 +142,9 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                     revision = existing.revision + 1,
                     lastSeenMs = nowMs,
                     observations = existing.observations + 1,
-                    translatedText = null,
-                    translationRevision = 0L,
+                    // Keep the previous translation visible until the new one arrives.
+                    translatedText = existing.translatedText,
+                    translationRevision = existing.translationRevision,
                     translationState = TranslationState.PENDING,
                     requestedRevision = 0L,
                     attempts = 0,

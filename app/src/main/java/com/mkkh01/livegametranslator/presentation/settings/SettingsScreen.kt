@@ -110,6 +110,12 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                     onSelect = { viewModel.setEngine(TranslationEngineType.ON_DEVICE) },
                 )
                 EngineOption(
+                    title = stringResource(R.string.engine_google),
+                    hint = stringResource(R.string.engine_google_hint),
+                    selected = settings.engine == TranslationEngineType.GOOGLE_WEB,
+                    onSelect = { viewModel.setEngine(TranslationEngineType.GOOGLE_WEB) },
+                )
+                EngineOption(
                     title = stringResource(R.string.engine_remote),
                     hint = stringResource(R.string.engine_remote_hint),
                     selected = settings.engine == TranslationEngineType.REMOTE,

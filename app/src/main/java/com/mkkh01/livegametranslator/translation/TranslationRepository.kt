@@ -1,6 +1,7 @@
 package com.mkkh01.livegametranslator.translation
 
 import com.mkkh01.livegametranslator.data.DiagnosticsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +50,10 @@ class TranslationRepository(
         val outcome = job.await()
         mutex.withLock { if (inFlight[key] === job) inFlight.remove(key) }
 
-        val result = outcome.getOrElse { error -> throw error }
+        val result = outcome.getOrElse { error ->
+            if (error is CancellationException) throw error
+            throw error
+        }
         cache.put(key, result.text)
         return result
     }
@@ -70,6 +74,8 @@ class TranslationRepository(
             val result = engine.translate(request)
             diagnostics?.onTranslationTime(System.currentTimeMillis() - started)
             result
+        } catch (cancellation: CancellationException) {
+            throw cancellation
         } catch (error: Throwable) {
             diagnostics?.onTranslationFailure(error.message ?: "unknown")
             throw error

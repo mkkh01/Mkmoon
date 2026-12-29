@@ -22,6 +22,10 @@ import kotlinx.coroutines.withContext
  */
 class MlKitOcrEngine(
     private val minRegionSidePx: Int = 14,
+    /** Whole-frame passes are downscaled to this width: ML Kit does not need more and it is 2x faster. */
+    private val maxInputWidth: Int = 1_280,
+    /** Hard cap on the pixels handed to ML Kit, which keeps memory/CPU flat on big phones. */
+    private val maxInputPixels: Long = 2_600_000L,
     /** Crops narrower than this are enlarged before recognition (small dialogue / UI text). */
     private val upscaleThresholdPx: Int = 900,
     private val maxUpscale: Int = 3,
@@ -48,19 +52,35 @@ class MlKitOcrEngine(
                         .also { crop = it }
                 }
 
-                // Only enlarge *crops*: a whole-frame pass is already at native resolution and
-                // blowing it up would just cost time and memory.
-                val upscale = if (safeRegion != null && base.width < upscaleThresholdPx && maxUpscale > 1) {
-                    maxUpscale
+                // Enlarge *crops* (small dialogue text) but never beyond a fixed pixel budget:
+                // upscaling a large crop 3x used to allocate tens of MB and killed the process
+                // while a game was running.
+                val upscale = computeUpscale(base)
+                // Shrink whole-frame input: ML Kit does not need more than ~1280 px of width.
+                val shrink = if (safeRegion == null && base.width > maxInputWidth) {
+                    base.width.toFloat() / maxInputWidth.toFloat()
                 } else {
-                    1
+                    1f
                 }
-                val target = if (upscale > 1) {
-                    Bitmap.createScaledBitmap(base, base.width * upscale, base.height * upscale, true)
-                        .also { scaled = it }
-                } else {
-                    base
+                val target = when {
+                    shrink > 1f -> Bitmap.createScaledBitmap(
+                        base,
+                        (base.width / shrink).toInt().coerceAtLeast(1),
+                        (base.height / shrink).toInt().coerceAtLeast(1),
+                        true,
+                    ).also { scaled = it }
+
+                    upscale > 1 -> Bitmap.createScaledBitmap(
+                        base,
+                        base.width * upscale,
+                        base.height * upscale,
+                        true,
+                    ).also { scaled = it }
+
+                    else -> base
                 }
+                val scaleX = target.width.toFloat() / base.width.toFloat()
+                val scaleY = target.height.toFloat() / base.height.toFloat()
 
                 val offsetX = safeRegion?.left ?: 0
                 val offsetY = safeRegion?.top ?: 0
@@ -73,20 +93,17 @@ class MlKitOcrEngine(
                     if (text.isEmpty()) return@mapNotNull null
                     OcrTextBlock(
                         text = text,
-                        box = toSourceBox(rect.left, rect.top, rect.right, rect.bottom, upscale, offsetX, offsetY, image),
+                        box = toSourceBox(
+                            rect.left, rect.top, rect.right, rect.bottom,
+                            scaleX, scaleY, offsetX, offsetY, image,
+                        ),
                         lines = block.lines.mapNotNull { line ->
                             val lineRect = line.boundingBox ?: return@mapNotNull null
                             OcrLine(
                                 text = TextNormalizer.normalize(line.text),
                                 box = toSourceBox(
-                                    lineRect.left,
-                                    lineRect.top,
-                                    lineRect.right,
-                                    lineRect.bottom,
-                                    upscale,
-                                    offsetX,
-                                    offsetY,
-                                    image,
+                                    lineRect.left, lineRect.top, lineRect.right, lineRect.bottom,
+                                    scaleX, scaleY, offsetX, offsetY, image,
                                 ),
                             )
                         },
@@ -99,20 +116,33 @@ class MlKitOcrEngine(
             }
         }
 
+    private fun computeUpscale(base: Bitmap): Int {
+        if (maxUpscale <= 1) return 1
+        if (base.width >= upscaleThresholdPx) return 1
+        var factor = maxUpscale
+        while (factor > 1) {
+            val pixels = base.width.toLong() * factor * base.height.toLong() * factor
+            if (pixels <= maxInputPixels) return factor
+            factor--
+        }
+        return 1
+    }
+
     private fun toSourceBox(
         left: Int,
         top: Int,
         right: Int,
         bottom: Int,
-        upscale: Int,
+        scaleX: Float,
+        scaleY: Float,
         offsetX: Int,
         offsetY: Int,
         image: Bitmap,
     ): Box = Box(
-        left = left / upscale + offsetX,
-        top = top / upscale + offsetY,
-        right = right / upscale + offsetX,
-        bottom = bottom / upscale + offsetY,
+        left = (left / scaleX).toInt() + offsetX,
+        top = (top / scaleY).toInt() + offsetY,
+        right = (right / scaleX).toInt() + offsetX,
+        bottom = (bottom / scaleY).toInt() + offsetY,
     ).clampTo(image.width, image.height)
 
     override fun close() {

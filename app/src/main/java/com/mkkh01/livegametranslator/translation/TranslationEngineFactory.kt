@@ -8,18 +8,26 @@ import kotlinx.coroutines.flow.StateFlow
 class TranslationEngineFactory(private val settings: StateFlow<TranslatorSettings>) {
 
     private val onDevice = MlKitTranslationEngine()
+    private val googleWeb = GoogleWebTranslationEngine()
+    private var qualityFirst: FallbackTranslationEngine? = null
     private var remoteCache: Pair<String, RemoteTranslationEngine>? = null
 
     fun current(): TranslationEngine {
         val current = settings.value
-        return if (current.engine == TranslationEngineType.REMOTE && current.remoteUrl.isNotBlank()) {
-            val key = "${current.remoteUrl}|${current.remoteApiKey}"
-            remoteCache?.takeIf { it.first == key }?.second ?: RemoteTranslationEngine(
-                baseUrl = current.remoteUrl,
-                apiKey = current.remoteApiKey,
-            ).also { remoteCache = key to it }
-        } else {
-            onDevice
+        return when {
+            current.engine == TranslationEngineType.GOOGLE_WEB ->
+                // Better Arabic while online, automatic offline fallback instead of blank screens.
+                qualityFirst ?: FallbackTranslationEngine(googleWeb, onDevice).also { qualityFirst = it }
+
+            current.engine == TranslationEngineType.REMOTE && current.remoteUrl.isNotBlank() -> {
+                val key = "${current.remoteUrl}|${current.remoteApiKey}"
+                remoteCache?.takeIf { it.first == key }?.second ?: RemoteTranslationEngine(
+                    baseUrl = current.remoteUrl,
+                    apiKey = current.remoteApiKey,
+                ).also { remoteCache = key to it }
+            }
+
+            else -> onDevice
         }
     }
 

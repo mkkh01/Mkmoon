@@ -2,7 +2,16 @@ package com.mkkh01.livegametranslator.data
 
 import com.mkkh01.livegametranslator.translation.Languages
 
-enum class TranslationEngineType { ON_DEVICE, REMOTE }
+enum class TranslationEngineType {
+    /** Offline ML Kit model: private, no internet, rough Arabic on long sentences. */
+    ON_DEVICE,
+
+    /** Public Google endpoint: clearly better Arabic, needs internet, no API key. */
+    GOOGLE_WEB,
+
+    /** LibreTranslate-compatible server owned by the user. */
+    REMOTE,
+}
 
 enum class OverlayPositionMode { AT_TEXT, TOP_CENTER, BOTTOM_CENTER }
 

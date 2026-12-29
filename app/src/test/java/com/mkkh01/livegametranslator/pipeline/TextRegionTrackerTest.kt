@@ -38,7 +38,7 @@ class TextRegionTrackerTest {
     }
 
     @Test
-    fun `new dialogue increments the revision and clears the old translation`() {
+    fun `new dialogue increments the revision and keeps the old translation until replaced`() {
         val tracker = TextRegionTracker()
         tracker.update(listOf(block("Where are you going?")), nowMs = 1_000)
         val stable = tracker.update(listOf(block("Where are you going?")), nowMs = 1_200)
@@ -50,8 +50,10 @@ class TextRegionTrackerTest {
         val track = changed.translatable.first()
 
         assertEquals(2L, track.revision)
-        assertNull(track.translatedText)
-        assertFalse(track.hasTranslation)
+        // The previous Arabic stays on screen (no blink) but is flagged as out of date.
+        assertEquals("إلى أين تذهب؟", track.translatedText)
+        assertTrue(track.hasTranslation)
+        assertFalse(track.isTranslationUpToDate)
     }
 
     @Test
@@ -68,6 +70,7 @@ class TextRegionTrackerTest {
         assertEquals(ApplyOutcome.STALE, tracker.applyTranslation(first.id, first.revision, "إلى أين تذهب؟"))
         val current = tracker.snapshot().first()
         assertEquals(2L, current.revision)
+        // Nothing was ever applied for revision 1 in this test, so there is nothing to keep.
         assertNull(current.translatedText)
     }
 
