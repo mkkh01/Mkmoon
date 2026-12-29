@@ -1,0 +1,84 @@
+package com.mkkh01.livegametranslator.translation
+
+import com.mkkh01.livegametranslator.data.DiagnosticsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Single entry point for translations: cache -> in-flight de-duplication -> engine.
+ *
+ * The same sentence requested twice concurrently results in exactly one engine call, and a
+ * failed result is never cached.
+ */
+class TranslationRepository(
+    private val engineProvider: suspend () -> TranslationEngine,
+    private val cache: TranslationCache = TranslationCache(),
+    private val diagnostics: DiagnosticsRepository? = null,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
+    private val mutex = Mutex()
+    private val inFlight = HashMap<String, Deferred<Result<TranslationResult>>>()
+
+    suspend fun translate(request: TranslationRequest): TranslationResult {
+        val engine = engineProvider()
+        val key = cache.key(request.text, request.sourceLanguage, request.targetLanguage, engine.id)
+
+        val cached = cache.get(key)
+        if (cached != null) {
+            diagnostics?.onCacheHit()
+            return TranslationResult(text = cached, engineId = engine.id, fromCache = true)
+        }
+        diagnostics?.onCacheMiss()
+
+        val job = mutex.withLock {
+            val existing = inFlight[key]
+            if (existing != null) {
+                existing
+            } else {
+                val created = scope.async { runCatching { callEngine(engine, request) } }
+                inFlight[key] = created
+                created
+            }
+        }
+
+        val outcome = job.await()
+        mutex.withLock { if (inFlight[key] === job) inFlight.remove(key) }
+
+        val result = outcome.getOrElse { error -> throw error }
+        cache.put(key, result.text)
+        return result
+    }
+
+    /** Warms up the engine (e.g. downloads the offline model) for the given pair. */
+    suspend fun prepare(sourceLanguage: String, targetLanguage: String) {
+        val engine = engineProvider()
+        val source = if (sourceLanguage == Languages.AUTO) "en" else sourceLanguage
+        engine.prepare(source, targetLanguage)
+    }
+
+    private suspend fun callEngine(
+        engine: TranslationEngine,
+        request: TranslationRequest,
+    ): TranslationResult {
+        val started = System.currentTimeMillis()
+        return try {
+            val result = engine.translate(request)
+            diagnostics?.onTranslationTime(System.currentTimeMillis() - started)
+            result
+        } catch (error: Throwable) {
+            diagnostics?.onTranslationFailure(error.message ?: "unknown")
+            throw error
+        }
+    }
+
+    fun clearCache() = cache.clear()
+
+    fun cacheStats(): CacheStats = CacheStats(hits = cache.hits, misses = cache.misses, size = cache.size)
+
+    data class CacheStats(val hits: Long, val misses: Long, val size: Int)
+}

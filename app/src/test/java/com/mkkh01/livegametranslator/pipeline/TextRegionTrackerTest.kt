@@ -1,0 +1,149 @@
+package com.mkkh01.livegametranslator.pipeline
+
+import com.mkkh01.livegametranslator.core.model.Box
+import com.mkkh01.livegametranslator.core.model.OcrTextBlock
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TextRegionTrackerTest {
+
+    private val dialogueBox = Box(100, 800, 900, 900)
+
+    private fun block(text: String, box: Box = dialogueBox) = OcrTextBlock(text = text, box = box)
+
+    @Test
+    fun `a single observation is not translated until it is stable`() {
+        val tracker = TextRegionTracker()
+        val update = tracker.update(listOf(block("Where are you going?")), nowMs = 1_000)
+        assertEquals(1, update.active.size)
+        assertTrue(update.translatable.isEmpty())
+    }
+
+    @Test
+    fun `stable text becomes translatable once`() {
+        val tracker = TextRegionTracker()
+        tracker.update(listOf(block("Where are you going?")), nowMs = 1_000)
+        val second = tracker.update(listOf(block("Where are you going?")), nowMs = 1_200)
+
+        assertEquals(1, second.translatable.size)
+        val track = second.translatable.first()
+        tracker.markRequested(track.id, track.revision)
+
+        val third = tracker.update(listOf(block("Where are you going?")), nowMs = 1_400)
+        assertTrue(third.translatable.isEmpty())
+    }
+
+    @Test
+    fun `new dialogue increments the revision and clears the old translation`() {
+        val tracker = TextRegionTracker()
+        tracker.update(listOf(block("Where are you going?")), nowMs = 1_000)
+        val stable = tracker.update(listOf(block("Where are you going?")), nowMs = 1_200)
+        val first = stable.translatable.first()
+        tracker.markRequested(first.id, first.revision)
+        assertEquals(ApplyOutcome.APPLIED, tracker.applyTranslation(first.id, first.revision, "إلى أين تذهب؟"))
+
+        val changed = tracker.update(listOf(block("I am going home now")), nowMs = 2_000)
+        val track = changed.translatable.first()
+
+        assertEquals(2L, track.revision)
+        assertNull(track.translatedText)
+        assertFalse(track.hasTranslation)
+    }
+
+    @Test
+    fun `a translation that arrives after the text changed is dropped`() {
+        val tracker = TextRegionTracker()
+        tracker.update(listOf(block("Where are you going?")), nowMs = 1_000)
+        val stable = tracker.update(listOf(block("Where are you going?")), nowMs = 1_200)
+        val first = stable.translatable.first()
+        tracker.markRequested(first.id, first.revision)
+
+        tracker.update(listOf(block("I am going home now")), nowMs = 1_500)
+
+        // Late result for revision 1 must never be applied to revision 2.
+        assertEquals(ApplyOutcome.STALE, tracker.applyTranslation(first.id, first.revision, "إلى أين تذهب؟"))
+        val current = tracker.snapshot().first()
+        assertEquals(2L, current.revision)
+        assertNull(current.translatedText)
+    }
+
+    @Test
+    fun `short detection gaps keep the overlay alive`() {
+        val tracker = TextRegionTracker()
+        tracker.update(listOf(block("Where are you going?")), nowMs = 1_000)
+        val stable = tracker.update(listOf(block("Where are you going?")), nowMs = 1_200)
+        val track = stable.translatable.first()
+        tracker.markRequested(track.id, track.revision)
+        tracker.applyTranslation(track.id, track.revision, "إلى أين تذهب؟")
+
+        val gap = tracker.update(emptyList(), nowMs = 1_500)
+        assertEquals(1, gap.active.size)
+        assertTrue(gap.removedIds.isEmpty())
+    }
+
+    @Test
+    fun `disappeared text is removed after the grace period`() {
+        val tracker = TextRegionTracker()
+        tracker.update(listOf(block("Where are you going?")), nowMs = 1_000)
+        val removed = tracker.update(emptyList(), nowMs = 3_000)
+
+        assertTrue(removed.active.isEmpty())
+        assertEquals(1, removed.removedIds.size)
+    }
+
+    @Test
+    fun `ocr noise does not create a new revision`() {
+        val tracker = TextRegionTracker()
+        tracker.update(listOf(block("Loading the game world")), nowMs = 1_000)
+        val second = tracker.update(listOf(block("Loading the game world.")), nowMs = 1_200)
+
+        assertEquals(1L, second.active.first().revision)
+        assertEquals(1, second.duplicatesSkipped)
+    }
+
+    @Test
+    fun `two separate dialogue boxes are tracked independently`() {
+        val tracker = TextRegionTracker()
+        val npc = Box(100, 100, 800, 200)
+        val player = Box(100, 900, 800, 1000)
+        val update = tracker.update(
+            listOf(block("Hello adventurer", npc), block("I need a sword", player)),
+            nowMs = 1_000,
+        )
+        assertEquals(2, update.active.size)
+    }
+
+    @Test
+    fun `very short texto are ignored`() {
+        val tracker = TextRegionTracker()
+        val update = tracker.update(listOf(block("12")), nowMs = 1_000)
+        assertTrue(update.active.isEmpty())
+    }
+
+    @Test
+    fun `failed translations are retried after the delay`() {
+        val tracker = TextRegionTracker()
+        tracker.update(listOf(block("Where are you going?")), nowMs = 1_000)
+        val stable = tracker.update(listOf(block("Where are you going?")), nowMs = 1_200)
+        val track = stable.translatable.first()
+        tracker.markRequested(track.id, track.revision)
+        tracker.failTranslation(track.id, track.revision, nowMs = 1_300)
+
+        val soon = tracker.update(listOf(block("Where are you going?")), nowMs = 1_500)
+        assertTrue(soon.translatable.isEmpty())
+
+        val later = tracker.update(listOf(block("Where are you going?")), nowMs = 5_000)
+        assertEquals(1, later.translatable.size)
+    }
+
+    @Test
+    fun `apply translation on unknown track is reported`() {
+        val tracker = TextRegionTracker()
+        assertEquals(ApplyOutcome.UNKNOWN, tracker.applyTranslation(99, 1, "نص"))
+        assertNotNull(tracker.snapshot())
+    }
+}

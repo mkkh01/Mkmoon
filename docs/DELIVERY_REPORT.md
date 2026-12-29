@@ -1,0 +1,176 @@
+# تقرير التسليم — Live Game Translator 1.0.0
+
+تاريخ البناء: 2026-12-29 — بيئة البناء: Linux x86_64، JDK 21 (Temurin)، Gradle 8.14.9،
+AGP 8.13.2، Kotlin 2.2.21، Android SDK 36 / build-tools 36.0.0.
+
+---
+
+## 1. ما تم بناؤه فعليًا
+
+| المطلوب | الحالة | الملفات |
+|---|---|---|
+| مشروع Android كامل ومنظم | ✅ | 45 ملف Kotlin + Gradle + 7 مستندات |
+| واجهة عربية RTL (Compose + M3) | ✅ | `presentation/**` |
+| خدمة التقاط شاشة مستمرة | ✅ | `capture/ScreenCaptureService.kt` (FGS نوع mediaProjection) |
+| اكتشاف تلقائي لتغيّر النص | ✅ | `detection/ChangeDetector.kt` (Frame differencing + tiles + merge) |
+| OCR مع Bounding Boxes | ✅ | `ocr/MlKitOcrEngine.kt` |
+| محرك ترجمة قابل للاستبدال | ✅ | `translation/TranslationEngine.kt` + تنفيذان |
+| طبقة Overlay فوق اللعبة | ✅ | `overlay/TranslationOverlayManager.kt` + `TranslationCanvasView.kt` |
+| منع الوميض/التكرار/النتائج القديمة | ✅ | `pipeline/TextRegionTracker.kt` (revision ids + grace) |
+| إعدادات اللغة والأداء والمظهر | ✅ | `presentation/settings/**` + DataStore |
+| اختبارات آلية | ✅ 49 اختبار وحدة (كلها ناجحة) | `app/src/test/**` |
+| اختبارات يدوية موثقة | ✅ خطة جاهزة (لم تُنفّذ: لا جهاز) | `docs/TEST_PLAN.md` |
+| تعليمات البناء والتشغيل | ✅ | `README.md`, `docs/BUILD_AND_RELEASE.md`, `docs/TROUBLESHOOTING.md` |
+| APK نهائي | ✅ | `apk/live-game-translator-1.0.0-debug.apk` |
+
+## 2. APK
+
+| الخاصية | القيمة |
+|---|---|
+| المسار في المستودع | `apk/live-game-translator-1.0.0-debug.apk` |
+| مسار مخرجات Gradle | `app/build/outputs/apk/debug/app-debug.apk` |
+| الحجم | 63,228,400 بايت (≈60.3 MB) |
+| MD5 | `ead692221e0e5788433cfa76e3182bcd` |
+| نوع البناء | **debug**، موقّع بمفتاح Android Debug |
+| بصمة الشهادة (SHA-256) | `5d77297a9e92516060b05b8651d647a0d9ffbfa2479e99faf7c1eb882fc5fc18` |
+| الحزمة | `com.mkkh01.livegametranslator` |
+| versionName / versionCode | 1.0.0 / 1 |
+| minSdk / targetSdk / compileSdk | 26 / 36 / 36 |
+| ABI | arm64-v8a + armeabi-v7a (حُذفت x86 لتقليل الحجم) |
+| تحقّق | `aapt2 dump badging` + `apksigner verify` نجحا (التوقيع صالح) |
+
+> **لماذا debug؟** نسخة release تحتاج keystore خاصًا بك، ولا يجوز وضع كلمات مروره في المستودع.
+> الخطوات في `docs/BUILD_AND_RELEASE.md`. نسخة debug صالحة للتثبيت والاختبار على هاتفك.
+
+## 3. المكتبات وإصداراتها (مثبتة في `gradle/libs.versions.toml`)
+
+| المكتبة | الإصدار | الغرض |
+|---|---|---|
+| AGP / Gradle / Kotlin | 8.13.2 / 8.14.9 / 2.2.21 | البناء |
+| Compose BOM | 2025.09.01 | واجهة Material 3 |
+| androidx.core:core-ktx | 1.17.0 | أدوات أساسية |
+| activity-compose | 1.10.1 | Compose في Activity + طلب الأذونات |
+| lifecycle-* | 2.9.4 | ViewModel + StateFlow + collectAsStateWithLifecycle |
+| datastore-preferences | 1.1.7 | حفظ الإعدادات |
+| kotlinx-coroutines | 1.10.2 | التزامن |
+| com.google.mlkit:text-recognition | 16.0.1 | OCR (نموذج مضمّن، لا يحتاج Play Services) |
+| com.google.mlkit:translate | 17.0.3 | ترجمة عصبية على الجهاز |
+| com.google.mlkit:language-id | 17.0.6 | كشف لغة المصدر |
+| JUnit / coroutines-test / MockK | 4.13.2 / 1.10.2 / 1.14.13 | اختبارات |
+
+جميع الإصدارات مستقرة، وتوافقها تم التحقق منه فعليًا ببناء ناجح (لم يُخترع رقم إصدار).
+
+## 4. كيف يعمل التقاط الشاشة
+
+1. المستخدم يضغط «بدء» → `MediaProjectionManager.createScreenCaptureIntent()` → نافذة نظام.
+2. `ScreenCaptureController` يرسل نتيجة الموافقة إلى `ScreenCaptureService`.
+3. الخدمة تنفّذ `startForeground(type = mediaProjection)` **قبل** إنشاء الـ Projection (شرط Android 14).
+4. `VirtualDisplay` بدقة نصف الشاشة (قابل للتغيير إلى الثلث أو الكاملة) + `ImageReader(RGBA_8888, maxImages=3)`.
+5. كل إطار: يتم خنثه حسب `analysisFps` (افتراضي 3) → `acquireLatestImage` (لا تراكم) → تحويل إلى Bitmap → إرسال للخط.
+6. `MediaProjection.Callback.onStop` → إيقاف نظيف. التدوير → إعادة إنشاء VirtualDisplay.
+7. الإيقاف يحرّر: ImageReader, VirtualDisplay, MediaProjection, Bitmaps.
+
+## 5. كيف يُكتشف تغيّر النص
+
+- تصغير الإطار إلى تدرّج رمادي (عامل 2 أو 3) → مقارنة مع الإطار السابق بعتبة بكسل 24.
+- تقسيم إلى بلاطات 8px وحساب نسبة البكسلات المتغيرة (≥10% = بلاطة متغيرة).
+- تمديد مورفولوجي (1 بلاطة) لدمج المتقارب → Connected Components → تصفية بالمساحة → حد أقصى 8 مناطق.
+- تُمرَّر المناطق المتغيرة فقط إلى OCR. الشاشة الثابتة = صفر عمليات OCR = صفر استهلاك.
+- بعد OCR: `TextRegionTracker` يطابق بـ IoU، ويستخدم `revision` لمنع الترجمة القديمة، ويتطلب مشاهدتين قبل الترجمة.
+
+## 6. محرك OCR
+
+**ML Kit Text Recognition v2 — `text-recognition:16.0.1`** (نموذج لاتيني **مضمّن** في APK، يعمل دون
+إنترنت ودون خدمات Play). يعيد النص + Bounding Boxes + الأسطر.
+**قيد موثّق:** لا يدعم الكتابة العربية كمصدر، لذلك اتجاه الترجمة العملي أجنبي → عربي.
+
+## 7. محرك الترجمة وهل يعمل دون إنترنت
+
+| المحرك | إنترنت | ملاحظات |
+|---|---|---|
+| **ML Kit On-device Translation** (افتراضي) | ❌ بعد تنزيل النموذج مرة واحدة (≈30MB) | مجاني، دون مفتاح API، لا تغادر النصوص الجهاز |
+| **RemoteTranslationEngine** (اختياري) | ✅ مطلوب | خادم LibreTranslate-Compatible **تملكه أنت**؛ تُرسل النصوص المستخرجة فقط، ولا صور |
+
+لا مفاتيح API في الكود، ولا اعتماد على Google Translate غير الرسمي.
+
+## 8. طريقة عرض Overlay
+
+- نافذة `TYPE_APPLICATION_OVERLAY` شفافة + `FLAG_NOT_TOUCHABLE` (اللمس يمرّ إلى اللعبة).
+- `OverlayPositionMapper` يحوّل إحداثيات الالتقاط إلى الشاشة، ويضع الترجمة فوق النص الأصلي
+  (أو أعلى/أسفل الشاشة)، ويحترم الحواف، ولا يخرج عن الشاشة.
+- الرسم بـ `StaticLayout` + `FIRSTSTRONG_RTL` (تشكيل عربي صحيح)، تصغير تلقائي للخط عند الحاجة،
+  وتحديث في المكان (لا حذف/إضافة ⇒ لا وميض).
+- نافذة تحكّم عائمة منفصلة: إيقاف مؤقت / إخفاء الترجمة / الإعدادات / إيقاف (بدون زر «ترجم الآن»).
+
+## 9. الأذونات وسبب كل إذن
+
+| الإذن | السبب |
+|---|---|
+| `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_MEDIA_PROJECTION` | إبقاء جلسة التقاط الشاشة حيّة |
+| `SYSTEM_ALERT_WINDOW` | عرض الترجمة وأزرار التحكّم فوق اللعبة |
+| `POST_NOTIFICATIONS` | إشعار الجلسة الدائم القابل للإيقاف |
+| `INTERNET` + `ACCESS_NETWORK_STATE` | فقط عند استخدام خادم ترجمة خاص بالمستخدم |
+| موافقة MediaProjection | نافذة نظام إلزامية لكل جلسة |
+
+لا جهات اتصال، لا موقع، لا ميكروفون، لا Accessibility، لا تجاوز FLAG_SECURE.
+
+## 10. نتائج الاختبارات الفعلية
+
+### اختبارات الوحدة (JVM) — `./gradlew testDebugUnitTest`
+
+```
+BUILD SUCCESSFUL — 49 tests, 0 failures, 0 skipped
+ChangeDetectorTest         6    FramePreprocessorTest      4
+RegionMergerTest           4    TextNormalizerTest         7
+OverlayPositionMapperTest  6    TextRegionTrackerTest     11
+TranslationRepositoryTest  5    TranslationCacheTest       6
+```
+
+أخطاء أُصلحت أثناء التطوير (تحليل السبب الجذري، لا تجميل):
+1. `TranslationRepository`: خطأ نوعي في `Deferred<Result<…>>` كان يمنع الترجمة المتزامنة — أُعيدت كتابة المنطق.
+2. `TextRegionTracker`: كان `requestedRevision` يمنع إعادة المحاولة بعد فشل الترجمة — أُصلح بمسار إعادة محاولة مستقل بحد 3 محاولات.
+3. `DiagnosticsRepository` لم يُكتب في المحاولة الأولى (انقطاع أداة) — أُعيد إنشاؤه والتحقق منه بالبناء.
+
+### ما لم يُنفَّذ (يحتاج جهازًا حقيقيًا)
+
+لا تحتوي بيئة البناء جهاز Android أو محاكيًا (لا KVM)، لذلك **لم** تُنفّذ اختبارات
+`connectedDebugAndroidTest` ولا الاختبارات اليدوية الـ15 في `docs/TEST_PLAN.md`.
+لم أختلق نتائج: كل ما هو مذكور أعلاه مقيس فعليًا، والبقية خطة جاهزة للتنفيذ على هاتفك.
+
+## 11. أزمنة مقاسة
+
+| القياس | القيمة |
+|---|---|
+| زمن بناء APK كامل من الصفر | ≈ 6 دقائق (بيئة 2 vCPU / 2 GB RAM) |
+| زمن بناء تزايدي (تغليف فقط) | ≈ 20 ثانية |
+| زمن تشغيل اختبارات الوحدة | ≈ 0.3 ثانية اختبارات + 51 ثانية تشغيل Gradle |
+| زمن OCR / الترجمة / الظهور على الجهاز | **لم يُقس** — يتطلب جهازًا. شاشة التشخيص تقيسه تلقائيًا وتعرضه |
+
+## 12. المشكلات غير المحلولة والقيود
+
+انظر `docs/LIMITATIONS.md` بالتفصيل. أهمها:
+1. OCR لا يدعم العربية كمصدر (قيد ML Kit).
+2. تنزيل نموذج الترجمة يحتاج إنترنت مرة واحدة وقد يفشل على أجهزة بلا خدمات Google Play (البديل: محرك الخادم).
+3. ألعاب FLAG_SECURE لا يمكن التقاطها (قيد نظام).
+4. Overlay لا يعدّل نص اللعبة داخليًا — تغطية بصرية فقط.
+5. جودة OCR تعتمد على الخط وحجم النص.
+
+## 13. أوامر البناء
+
+```bash
+./gradlew testDebugUnitTest
+./gradlew assembleDebug
+# المخرجات: app/build/outputs/apk/debug/app-debug.apk
+```
+
+## 14. خطوات التثبيت على الهاتف (Galaxy A34 / Android 14)
+
+1. انقل ملف `apk/live-game-translator-1.0.0-debug.apk` إلى الهاتف.
+2. الإعدادات → التطبيقات → وصول خاص → تثبيت تطبيقات غير معروفة → اسمح لمدير الملفات/المتصفح.
+3. افتح APK → تثبيت (سيظهر تحذير «تطبيق غير معروف» لأنه موقّع بمفتاح debug).
+4. افتح التطبيق → «فتح الإعدادات» لِإذن *الظهور فوق التطبيقات الأخرى* → منح.
+5. الإعدادات → «تنزيل نموذج الترجمة» (مرة واحدة، مع إنترنت).
+6. «بدء الترجمة التلقائية» → موافقة التقاط الشاشة → افتح اللعبة.
+7. الإيقاف من الإشعار الدائم أو من الأزرار العائمة.
+
+عند أي مشكلة راجع `docs/TROUBLESHOOTING.md`، واستخدم شاشة **التشخيص** لمعرفة أين توقف الخط.

@@ -1,0 +1,141 @@
+package com.mkkh01.livegametranslator.presentation.diagnostics
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mkkh01.livegametranslator.R
+import com.mkkh01.livegametranslator.data.DiagnosticsSnapshot
+import com.mkkh01.livegametranslator.presentation.theme.LgtError
+import com.mkkh01.livegametranslator.presentation.theme.LgtMuted
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DiagnosticsScreen(viewModel: DiagnosticsViewModel, onBack: () -> Unit) {
+    val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+    val events by viewModel.events.collectAsStateWithLifecycle()
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.diagnostics_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            MetricsCard(snapshot)
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.diag_events),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (events.isEmpty()) {
+                        Text(
+                            stringResource(R.string.diag_empty),
+                            color = LgtMuted,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else {
+                        events.takeLast(30).reversed().forEach { event ->
+                            Text(event, style = MaterialTheme.typography.bodySmall, color = LgtMuted)
+                        }
+                    }
+                    OutlinedButton(onClick = viewModel::clearEvents) {
+                        Text(stringResource(R.string.diag_clear))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricsCard(snapshot: DiagnosticsSnapshot) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(stringResource(R.string.session_status), style = MaterialTheme.typography.titleMedium)
+                Text(snapshot.sessionStatus.name, color = LgtMuted)
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            Metric(stringResource(R.string.diag_last_frame), snapshot.lastFrameAtMs?.toString() ?: "—")
+            Metric(stringResource(R.string.diag_frames), snapshot.framesCaptured.toString())
+            Metric(stringResource(R.string.diag_analyzed), snapshot.framesAnalyzed.toString())
+            Metric(stringResource(R.string.diag_skipped), snapshot.framesSkipped.toString())
+            Metric(stringResource(R.string.diag_regions), snapshot.changedRegions.toString())
+            Metric(stringResource(R.string.diag_texts), snapshot.textsDetected.toString())
+            Metric(stringResource(R.string.diag_ocr_ms), "${snapshot.ocrAverageMs} ms")
+            Metric(stringResource(R.string.diag_translate_ms), "${snapshot.translationAverageMs} ms")
+            Metric(stringResource(R.string.diag_cache_hits), snapshot.cacheHits.toString())
+            Metric(stringResource(R.string.diag_stale), snapshot.staleResultsDropped.toString())
+            Metric(stringResource(R.string.diag_applied), snapshot.translationsApplied.toString())
+            if (snapshot.lastError != null) {
+                Text(snapshot.lastError, color = LgtError, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Metric(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = LgtMuted)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}

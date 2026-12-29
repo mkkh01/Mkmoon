@@ -1,0 +1,21 @@
+# Gradle / build outputs
+.gradle/
+build/
+app/build/
+captures/
+*.iml
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.hprof
+
+# Keystores and secrets — never commit signing material
+*.jks
+*.keystore
+keystore.properties
+secrets.properties
+
+# OS noise
+.DS_Store
+Thumbs.db

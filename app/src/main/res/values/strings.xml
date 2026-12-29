@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">مترجم الألعاب الحي</string>
+
+    <!-- Home -->
+    <string name="home_title">مترجم الألعاب الحي</string>
+    <string name="home_subtitle">ترجمة تلقائية فورية لأي لعبة أو تطبيق</string>
+    <string name="session_status">حالة الجلسة</string>
+    <string name="status_idle">متوقفة</string>
+    <string name="status_starting">جارٍ التشغيل…</string>
+    <string name="status_running">تعمل الآن</string>
+    <string name="status_paused">موقوفة مؤقتًا</string>
+    <string name="status_error">خطأ</string>
+    <string name="start_session">بدء الترجمة التلقائية</string>
+    <string name="stop_session">إيقاف الجلسة</string>
+    <string name="pause_session">إيقاف مؤقت</string>
+    <string name="resume_session">استئناف</string>
+    <string name="permissions_title">الأذونات</string>
+    <string name="permission_overlay">الظهور فوق التطبيقات الأخرى</string>
+    <string name="permission_overlay_granted">ممنوح</string>
+    <string name="permission_overlay_missing">غير ممنوح</string>
+    <string name="permission_overlay_grant">فتح الإعدادات</string>
+    <string name="permission_capture">التقاط الشاشة يُطلب من النظام عند بدء كل جلسة</string>
+    <string name="permission_notifications">إشعار الجلسة الدائم</string>
+    <string name="grant">منح</string>
+    <string name="languages_title">اللغات</string>
+    <string name="source_language">لغة المصدر</string>
+    <string name="target_language">اللغة الهدف</string>
+    <string name="language_auto">كشف تلقائي</string>
+    <string name="live_status_title">الحالة الحية</string>
+    <string name="live_frames">إطارات مالتُقطت</string>
+    <string name="live_regions">مناطق متغيرة</string>
+    <string name="live_texts">نصوص مكتشفة</string>
+    <string name="live_last_text">آخر نص</string>
+    <string name="settings">الإعدادات</string>
+    <string name="diagnostics">التشخيص</string>
+    <string name="back">رجوع</string>
+
+    <!-- Settings -->
+    <string name="settings_title">الإعدادات</string>
+    <string name="settings_display">العرض</string>
+    <string name="text_size">حجم الترجمة</string>
+    <string name="text_color">لون النص</string>
+    <string name="background_transparency">شفافية الخلفية</string>
+    <string name="position_mode">موضع الترجمة</string>
+    <string name="position_at_text">فوق النص الأصلي</string>
+    <string name="position_top">أعلى الشاشة</string>
+    <string name="position_bottom">أسفل الشاشة</string>
+    <string name="cover_original">تغطية النص الأصلي بصريًا</string>
+    <string name="cover_original_hint">تغطية بصرية فقط — لا يتم تعديل ملفات اللعبة.</string>
+
+    <string name="settings_performance">الأداء</string>
+    <string name="analysis_rate">معدل تحليل الشاشة (إطار/ثانية)</string>
+    <string name="capture_scale">دقة الالتقاط</string>
+    <string name="capture_scale_half">نصف الدقة (موصى به)</string>
+    <string name="capture_scale_third">ثلث الدقة (أسرع)</string>
+    <string name="capture_scale_full">كاملة (أعلى استهلاكًا)</string>
+    <string name="battery_saver">وضع توفير البطارية</string>
+    <string name="battery_saver_hint">يقلل معدل الالتقاط وحدّ الترجمة المتزامنة.</string>
+
+    <string name="settings_translation">الترجمة</string>
+    <string name="translation_engine">محرك الترجمة</string>
+    <string name="engine_ondevice">ترجمة محلية على الجهاز (ML Kit)</string>
+    <string name="engine_remote">خادم ترجمة خاص بك (LibreTranslate)</string>
+    <string name="engine_ondevice_hint">تعمل دون إنترنت بعد تنزيل نموذج اللغة مرة واحدة. لا تغادر النصوص جهازك.</string>
+    <string name="engine_remote_hint">تُرسل النصوص المستخرجة فقط (وليس صور الشاشة) إلى خادمك.</string>
+    <string name="remote_url">عنوان الخادم</string>
+    <string name="remote_api_key">مفتاح API (اختياري)</string>
+    <string name="remote_warning">تحذير: عند استخدام خادم خارجي تغادر النصوص جهازك.</string>
+    <string name="download_model">تنزيل نموذج الترجمة</string>
+    <string name="model_ready">النموذج جاهز</string>
+
+    <string name="settings_privacy">الخصوصية</string>
+    <string name="diagnostics_logging">تسجيل سجل التشخيص</string>
+    <string name="diagnostics_logging_hint">سجل محلي محدود الحجم، بدون حفظ صور الشاشة.</string>
+    <string name="clear_everything">حذف البيانات المحلية</string>
+
+    <!-- Diagnostics -->
+    <string name="diagnostics_title">التشخيص</string>
+    <string name="diag_last_frame">آخر إطار</string>
+    <string name="diag_frames">إطارات ملتقطة</string>
+    <string name="diag_analyzed">إطارات محللة</string>
+    <string name="diag_skipped">إطارات مُسقطة</string>
+    <string name="diag_regions">مناطق متغيرة</string>
+    <string name="diag_texts">نصوص مكتشفة</string>
+    <string name="diag_ocr_ms">زمن OCR (متوسط)</string>
+    <string name="diag_translate_ms">زمن الترجمة (متوسط)</string>
+    <string name="diag_cache_hits">إصابات الذاكرة المؤقتة</string>
+    <string name="diag_stale">نتائج قديمة أُهملت</string>
+    <string name="diag_applied">ترجمات معروضة</string>
+    <string name="diag_events">آخر الأحداث</string>
+    <string name="diag_clear">مسح السجل</string>
+    <string name="diag_empty">لا توجد أحداث</string>
+
+    <!-- Overlay controls -->
+    <string name="overlay_pause">إيقاف مؤقت</string>
+    <string name="overlay_resume">استئناف</string>
+    <string name="overlay_hide">إخفاء الترجمة</string>
+    <string name="overlay_show">إظهار الترجمة</string>
+    <string name="overlay_settings">الإعدادات</string>
+    <string name="overlay_stop">إيقاف</string>
+    <string name="overlay_open_app">فتح التطبيق</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_session">جلسة الترجمة</string>
+    <string name="notif_channel_alerts">تنبيهات</string>
+    <string name="notif_running_title">الترجمة التلقائية تعمل</string>
+    <string name="notif_running_text">الترجمة تعمل فوق اللعبة. اضغط للإدارة.</string>
+    <string name="notif_paused_text">الجلسة موقوفة مؤقتًا.</string>
+    <string name="notif_stopped_title">توقفت الترجمة</string>
+
+    <!-- Messages -->
+    <string name="error_overlay_permission">يجب منح إذن الظهور فوق التطبيقات أولًا.</string>
+    <string name="error_capture_denied">تم رفض إذن التقاط الشاشة.</string>
+    <string name="error_projection_stopped">أوقف النظام جلسة التقاط الشاشة.</string>
+    <string name="error_ocr">تعذر تشغيل محرك استخراج النصوص.</string>
+    <string name="error_translation">تعذرت الترجمة. تحقق من إعدادات المحرك.</string>
+    <string name="error_no_text">لم يُعثر على نص قابل للترجمة.</string>
+    <string name="info_ready">جاهز للبدء</string>
+</resources>

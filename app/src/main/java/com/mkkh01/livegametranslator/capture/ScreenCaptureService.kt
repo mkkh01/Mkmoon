@@ -1,0 +1,425 @@
+package com.mkkh01.livegametranslator.capture
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import com.mkkh01.livegametranslator.MainActivity
+import com.mkkh01.livegametranslator.R
+import com.mkkh01.livegametranslator.app.AppContainer
+import com.mkkh01.livegametranslator.app.TranslatorApplication
+import com.mkkh01.livegametranslator.core.model.SessionError
+import com.mkkh01.livegametranslator.core.model.SessionStatus
+import com.mkkh01.livegametranslator.pipeline.FrameSnapshot
+import com.mkkh01.livegametranslator.pipeline.TranslationPipeline
+import com.mkkh01.livegametranslator.util.BitmapUtils
+import com.mkkh01.livegametranslator.util.Logx
+
+/**
+ * Foreground service (type: mediaProjection) that owns the MediaProjection session.
+ *
+ * Responsibilities:
+ *  - promote itself to foreground *before* creating the projection (required on Android 14+),
+ *  - create ImageReader + VirtualDisplay at a reduced resolution,
+ *  - deliver throttled frames to [TranslationPipeline],
+ *  - handle MediaProjection.Callback.onStop, rotation and user stop,
+ *  - release every native resource on stop.
+ */
+class ScreenCaptureService : Service() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var container: AppContainer
+
+    private var projection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var pipeline: TranslationPipeline? = null
+
+    private var lastFrameAtMs = 0L
+    private var screenWidth = 0
+    private var screenHeight = 0
+    private var captureWidth = 0
+    private var captureHeight = 0
+    private var paused = false
+    private var stopping = false
+    private var foregroundStarted = false
+
+    override fun onCreate() {
+        super.onCreate()
+        container = (application as TranslatorApplication).container
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> startSession(intent)
+            ACTION_STOP -> {
+                stopSession(reason = null)
+                return START_NOT_STICKY
+            }
+
+            ACTION_PAUSE -> {
+                if (pipeline != null) {
+                    paused = true
+                    pipeline?.pause()
+                    container.overlayManager.setPaused(true)
+                    container.captureController.onServiceState(SessionStatus.PAUSED)
+                    updateNotification()
+                }
+            }
+
+            ACTION_RESUME -> {
+                if (pipeline != null) {
+                    paused = false
+                    pipeline?.resume()
+                    container.overlayManager.setPaused(false)
+                    container.captureController.onServiceState(SessionStatus.RUNNING)
+                    updateNotification()
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (projection == null || stopping) return
+        mainHandler.post {
+            Logx.i("configuration changed: recreating virtual display")
+            recreateCapture()
+        }
+    }
+
+    override fun onDestroy() {
+        releaseEverything()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ session
+
+    private fun startSession(intent: Intent) {
+        if (projection != null) {
+            Logx.w("session already running")
+            return
+        }
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+        val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+        if (resultCode != Activity.RESULT_OK || resultData == null) {
+            container.captureController.onCaptureFailed(
+                SessionError.CAPTURE_PERMISSION_DENIED,
+                getString(R.string.error_capture_denied),
+            )
+            container.diagnostics.onError("capture permission denied")
+            stopSelf()
+            return
+        }
+
+        // Android 14+ requires the FGS with type mediaProjection to be running before
+        // getMediaProjection() is called.
+        startForegroundCompat()
+
+        if (!container.overlayManager.hasPermission()) {
+            container.captureController.onCaptureFailed(
+                SessionError.OVERLAY_PERMISSION_MISSING,
+                getString(R.string.error_overlay_permission),
+            )
+            stopSession(reason = null)
+            return
+        }
+
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        val mediaProjection = try {
+            manager.getMediaProjection(resultCode, resultData)
+        } catch (error: Throwable) {
+            Logx.e("getMediaProjection failed", error)
+            null
+        }
+        if (mediaProjection == null) {
+            container.captureController.onCaptureFailed(
+                SessionError.SERVICE_START_FAILED,
+                getString(R.string.error_capture_denied),
+            )
+            stopSession(reason = null)
+            return
+        }
+
+        projection = mediaProjection
+        val callback = object : MediaProjection.Callback() {
+            override fun onStop() {
+                mainHandler.post {
+                    if (stopping) return@post
+                    Logx.w("projection stopped by system")
+                    container.captureController.onCaptureFailed(
+                        SessionError.PROJECTION_STOPPED_BY_SYSTEM,
+                        getString(R.string.error_projection_stopped),
+                    )
+                    stopSession(reason = SessionError.PROJECTION_STOPPED_BY_SYSTEM)
+                }
+            }
+        }
+        projectionCallback = callback
+        mediaProjection.registerCallback(callback, mainHandler)
+
+        val settings = container.settingsState.value
+        container.overlayManager.attach(settings)
+        container.overlayManager.setPaused(false)
+        container.overlayManager.setTranslationVisible(settings.showOverlay)
+
+        val newPipeline = container.createPipeline()
+        pipeline = newPipeline
+        newPipeline.start()
+        newPipeline.prepareModels()
+
+        createCapture()
+        container.captureController.onServiceState(SessionStatus.RUNNING)
+        container.diagnostics.setSessionStatus(SessionStatus.RUNNING)
+        updateNotification()
+    }
+
+    private fun stopSession(reason: SessionError?) {
+        if (stopping) return
+        stopping = true
+        releaseEverything()
+        container.captureController.onServiceState(
+            if (reason == null) SessionStatus.IDLE else SessionStatus.ERROR,
+            message = when (reason) {
+                SessionError.PROJECTION_STOPPED_BY_SYSTEM -> getString(R.string.error_projection_stopped)
+                else -> null
+            },
+            error = reason,
+        )
+        container.diagnostics.setSessionStatus(
+            if (reason == null) SessionStatus.IDLE else SessionStatus.ERROR,
+        )
+        if (foregroundStarted) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+            foregroundStarted = false
+        }
+        stopSelf()
+    }
+
+    private fun releaseEverything() {
+        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
+        runCatching { imageReader?.close() }
+        imageReader = null
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
+        projectionCallback?.let { callback -> runCatching { projection?.unregisterCallback(callback) } }
+        projectionCallback = null
+        runCatching { projection?.stop() }
+        projection = null
+        pipeline?.stop()
+        pipeline = null
+        container.overlayManager.detach()
+        container.overlayManager.clearTranslations()
+    }
+
+    // ------------------------------------------------------------------ capture
+
+    private fun createCapture() {
+        val currentProjection = projection ?: return
+        val settings = container.settingsState.value
+        val (w, h) = currentScreenSize()
+        screenWidth = w
+        screenHeight = h
+        val scale = settings.effectiveCaptureScale.coerceIn(1, 3)
+        captureWidth = (w / scale).coerceAtLeast(MIN_CAPTURE_SIDE)
+        captureHeight = (h / scale).coerceAtLeast(MIN_CAPTURE_SIDE)
+        val densityDpi = (resources.displayMetrics.densityDpi / scale).coerceAtLeast(120)
+
+        val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 3)
+        imageReader = reader
+        reader.setOnImageAvailableListener({ r -> onImageAvailable(r) }, mainHandler)
+
+        virtualDisplay = currentProjection.createVirtualDisplay(
+            "LGT-capture",
+            captureWidth,
+            captureHeight,
+            densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader.surface,
+            null,
+            mainHandler,
+        )
+        Logx.i("capture started ${captureWidth}x$captureHeight (screen ${w}x$h)")
+    }
+
+    private fun recreateCapture() {
+        if (projection == null) return
+        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
+        runCatching { imageReader?.close() }
+        imageReader = null
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
+        container.overlayManager.clearTranslations()
+        createCapture()
+    }
+
+    private fun onImageAvailable(reader: ImageReader) {
+        val image = try {
+            reader.acquireLatestImage()
+        } catch (error: Throwable) {
+            Logx.w("acquireLatestImage failed", error)
+            null
+        } ?: return
+
+        try {
+            if (paused || stopping) return
+            val interval = container.settingsState.value.analysisIntervalMs
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastFrameAtMs < interval) return
+            lastFrameAtMs = now
+
+            val bitmap = BitmapUtils.imageToBitmap(image) ?: return
+            container.diagnostics.onFrameCaptured()
+            pipeline?.submit(FrameSnapshot(bitmap = bitmap, capturedAtMs = System.currentTimeMillis()))
+                ?: run { if (!bitmap.isRecycled) bitmap.recycle() }
+        } catch (error: Throwable) {
+            Logx.w("frame conversion failed", error)
+        } finally {
+            runCatching { image.close() }
+        }
+    }
+
+    private fun currentScreenSize(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = getSystemService(android.view.WindowManager::class.java).currentWindowMetrics.bounds
+            return bounds.width() to bounds.height()
+        }
+        val metrics = resources.displayMetrics
+        return metrics.widthPixels to metrics.heightPixels
+    }
+
+    // ------------------------------------------------------------------ notification
+
+    private fun startForegroundCompat() {
+        createNotificationChannel()
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        foregroundStarted = true
+    }
+
+    private fun updateNotification() {
+        if (!foregroundStarted) return
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun buildNotification(): Notification {
+        val openApp = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val pauseAction = PendingIntent.getService(
+            this,
+            1,
+            if (paused) resumeIntent(this) else pauseIntent(this),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stopAction = PendingIntent.getService(
+            this,
+            2,
+            stopIntent(this),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val text = if (paused) getString(R.string.notif_paused_text) else getString(R.string.notif_running_text)
+        return NotificationCompat.Builder(this, CHANNEL_SESSION)
+            .setSmallIcon(R.drawable.ic_stat_translate)
+            .setContentTitle(getString(R.string.notif_running_title))
+            .setContentText(text)
+            .setContentIntent(openApp)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(
+                0,
+                if (paused) getString(R.string.resume_session) else getString(R.string.pause_session),
+                pauseAction,
+            )
+            .addAction(0, getString(R.string.stop_session), stopAction)
+            .build()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(CHANNEL_SESSION) != null) return
+        val channel = NotificationChannel(
+            CHANNEL_SESSION,
+            getString(R.string.notif_channel_session),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = getString(R.string.notif_running_text)
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    companion object {
+        private const val ACTION_START = "com.mkkh01.livegametranslator.action.START"
+        private const val ACTION_STOP = "com.mkkh01.livegametranslator.action.STOP"
+        private const val ACTION_PAUSE = "com.mkkh01.livegametranslator.action.PAUSE"
+        private const val ACTION_RESUME = "com.mkkh01.livegametranslator.action.RESUME"
+        private const val EXTRA_RESULT_CODE = "extra_result_code"
+        private const val EXTRA_RESULT_DATA = "extra_result_data"
+        private const val NOTIFICATION_ID = 4211
+        private const val CHANNEL_SESSION = "translation_session"
+        private const val MIN_CAPTURE_SIDE = 320
+
+        fun startIntent(context: Context, resultCode: Int, data: Intent): Intent =
+            Intent(context, ScreenCaptureService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_RESULT_CODE, resultCode)
+                .putExtra(EXTRA_RESULT_DATA, data)
+
+        fun stopIntent(context: Context): Intent =
+            Intent(context, ScreenCaptureService::class.java).setAction(ACTION_STOP)
+
+        fun pauseIntent(context: Context): Intent =
+            Intent(context, ScreenCaptureService::class.java).setAction(ACTION_PAUSE)
+
+        fun resumeIntent(context: Context): Intent =
+            Intent(context, ScreenCaptureService::class.java).setAction(ACTION_RESUME)
+    }
+}

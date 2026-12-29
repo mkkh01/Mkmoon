@@ -1,0 +1,49 @@
+package com.mkkh01.livegametranslator.data
+
+import com.mkkh01.livegametranslator.translation.Languages
+
+enum class TranslationEngineType { ON_DEVICE, REMOTE }
+
+enum class OverlayPositionMode { AT_TEXT, TOP_CENTER, BOTTOM_CENTER }
+
+/** All user preferences in one immutable value. */
+data class TranslatorSettings(
+    val sourceLanguage: String = Languages.AUTO,
+    val targetLanguage: String = "ar",
+    val textSizeSp: Float = 18f,
+    val textColorArgb: Int = 0xFFFFFFFF.toInt(),
+    val backgroundAlpha: Float = 0.72f,
+    val positionMode: OverlayPositionMode = OverlayPositionMode.AT_TEXT,
+    val coverOriginal: Boolean = false,
+    val analysisFps: Int = 3,
+    val captureScale: Int = 2,
+    val batterySaver: Boolean = false,
+    val engine: TranslationEngineType = TranslationEngineType.ON_DEVICE,
+    val remoteUrl: String = "",
+    val remoteApiKey: String = "",
+    val diagnosticsLogging: Boolean = false,
+    val showOverlay: Boolean = true,
+) {
+    /** Battery saver caps the analysis rate instead of changing the pipeline. */
+    val effectiveAnalysisFps: Int
+        get() = if (batterySaver) minOf(analysisFps, 2) else analysisFps
+
+    val analysisIntervalMs: Long
+        get() = (1000L / effectiveAnalysisFps.coerceIn(MIN_FPS, MAX_FPS)).coerceAtLeast(120L)
+
+    val effectiveCaptureScale: Int
+        get() = if (batterySaver) maxOf(captureScale, 2) else captureScale
+
+    fun backgroundColorArgb(): Int {
+        val alpha = (backgroundAlpha.coerceIn(0f, 1f) * 255).toInt()
+        return (alpha shl 24) or (BACKGROUND_RGB and 0x00FFFFFF)
+    }
+
+    companion object {
+        const val MIN_TEXT_SIZE = 12f
+        const val MAX_TEXT_SIZE = 34f
+        const val MIN_FPS = 1
+        const val MAX_FPS = 8
+        const val BACKGROUND_RGB = 0x0E1116
+    }
+}
