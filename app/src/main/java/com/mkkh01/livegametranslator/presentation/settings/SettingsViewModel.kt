@@ -42,6 +42,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setCaptureScale(scale: Int) = update { it.copy(captureScale = scale.coerceIn(1, 3)) }
 
+    fun setGameMode(enabled: Boolean) = update { it.copy(gameMode = enabled) }
+
     fun setBatterySaver(enabled: Boolean) = update { it.copy(batterySaver = enabled) }
 
     fun setEngine(engine: TranslationEngineType) = update { it.copy(engine = engine) }

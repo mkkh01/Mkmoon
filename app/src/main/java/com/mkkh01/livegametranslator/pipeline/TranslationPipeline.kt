@@ -8,7 +8,6 @@ import com.mkkh01.livegametranslator.detection.ChangeDetector
 import com.mkkh01.livegametranslator.detection.FramePreprocessor
 import com.mkkh01.livegametranslator.detection.RegionMerger
 import com.mkkh01.livegametranslator.ocr.OcrEngine
-import com.mkkh01.livegametranslator.ocr.ParagraphMerger
 import com.mkkh01.livegametranslator.overlay.LabelRequest
 import com.mkkh01.livegametranslator.overlay.OverlayLayoutConfig
 import com.mkkh01.livegametranslator.overlay.OverlayPositionMapper
@@ -68,6 +67,10 @@ class TranslationPipeline(
     private val observationCache = ObservationCache()
     private val frames = Channel<FrameSnapshot>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val translationSemaphore = Semaphore(MAX_CONCURRENT_TRANSLATIONS)
+    private val gameModeSemaphore = Semaphore(1)
+
+    @Volatile
+    private var gameModeActive: Boolean? = null
 
     private var worker: Job? = null
     private var pixelBuffer: IntArray? = null
@@ -245,11 +248,15 @@ class TranslationPipeline(
         diagnostics.onFrameAnalyzed()
         if (regions.isNotEmpty()) diagnostics.onRegionsChanged(regions.size)
 
+        applyModeSwitch(currentSettings)
         val plan = if (ocrBusy.get()) {
             // A pass is still running: do not advance the scheduler, just reuse the last result.
             ScanPlan(runOcr = false, fullScreen = false)
         } else {
-            scanScheduler.decide(System.currentTimeMillis(), regions.size)
+            // In game mode only periodic whole-screen passes run: no per-region OCR storm while
+            // the game is rendering, which is what overloads the device.
+            val regionsForScan = if (currentSettings.gameMode) 0 else regions.size
+            scanScheduler.decide(System.currentTimeMillis(), regionsForScan)
         }
         // If a previous pass is still running (slow device, busy game) skip this one instead of
         // queueing another: overlapping ML Kit calls were the main source of memory pressure and
@@ -288,10 +295,9 @@ class TranslationPipeline(
         // lets static content reach its stability threshold and stay translated.
         val observations = observationCache.onAnalyzed(runOcr, freshBlocks)
 
-        // Whole lines -> whole paragraphs, so the translator sees complete sentences (much better
-        // Arabic) and the overlay stops flickering line by line.
-        val paragraphs = ParagraphMerger.merge(observations).take(MAX_TRACKED_BLOCKS)
-        val resolved = resolveLanguages(paragraphs, currentSettings)
+        // Placement is line by line on purpose: paragraph grouping changed from pass to pass
+        // (2 lines, then 3), which made the boxes move up/down and change size every second.
+        val resolved = resolveLanguages(observations.take(MAX_TRACKED_BLOCKS), currentSettings)
         val now = System.currentTimeMillis()
         val update = tracker.update(resolved, now)
         if (update.staleTranslationsDropped > 0) {
@@ -314,6 +320,14 @@ class TranslationPipeline(
      * Assigns a source language to every block and drops blocks that are already in the target
      * language (an Arabic UI, or our own overlay text reflected back by the capture).
      */
+    private fun applyModeSwitch(currentSettings: TranslatorSettings) {
+        val gameMode = currentSettings.gameMode
+        if (gameModeActive == gameMode) return
+        gameModeActive = gameMode
+        scanScheduler.updateInterval(if (gameMode) GAME_MODE_SCAN_INTERVAL_MS else ScanScheduler.DEFAULT_FULL_SCAN_INTERVAL_MS)
+        scanScheduler.requestFullScan()
+    }
+
     private suspend fun resolveLanguages(
         blocks: List<OcrTextBlock>,
         currentSettings: TranslatorSettings,
@@ -354,7 +368,8 @@ class TranslationPipeline(
         tracker.markRequested(track.id, track.revision)
         diagnostics.onTranslationRequested()
         scope.launch(Dispatchers.IO) {
-            translationSemaphore.withPermit {
+            val semaphore = if (currentSettings.gameMode) gameModeSemaphore else translationSemaphore
+            semaphore.withPermit {
                 val startedAt = System.currentTimeMillis()
                 try {
                     val context = tracker.snapshot()
@@ -430,6 +445,7 @@ class TranslationPipeline(
 
     companion object {
         const val MAX_CONCURRENT_TRANSLATIONS = 3
+        private const val GAME_MODE_SCAN_INTERVAL_MS = 2_000L
         private const val MAX_TRACKED_BLOCKS = 60
         private const val MAX_LANGUAGE_CACHE = 400
         private const val MIN_RENDER_INTERVAL_MS = 50L

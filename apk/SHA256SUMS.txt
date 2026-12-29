@@ -1,2 +1,2 @@
-612105890c3a9a74b76eab2345eccda5713d5330d7993814d00022f44a735c8f  live-game-translator-1.0.6-debug.apk
-94f76839c757866f01bf19e2d1d4eb44  live-game-translator-1.0.6-debug.apk
+fa7b59c3564f99351d4a2f0a3b3217bd16694ae42a4d2ed6c1bea3985ffa9adb  live-game-translator-1.0.7-debug.apk
+1faa5194c6ac28850dd286b563141cb1  live-game-translator-1.0.7-debug.apk

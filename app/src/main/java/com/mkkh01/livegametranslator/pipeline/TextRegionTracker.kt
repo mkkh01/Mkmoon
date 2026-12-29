@@ -130,14 +130,14 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
             val updated = if (sameText) {
                 duplicatesSkipped++
                 existing.copy(
-                    box = block.box,
+                    box = stableBox(existing.box, block.box),
                     lastSeenMs = nowMs,
                     observations = existing.observations + 1,
                 )
             } else {
                 changedTexts++
                 existing.copy(
-                    box = block.box,
+                    box = stableBox(existing.box, block.box),
                     sourceText = block.text,
                     revision = existing.revision + 1,
                     lastSeenMs = nowMs,
@@ -239,6 +239,35 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
         )
     }
 
+    /**
+     * Keeps the geometry of a region calm.
+     *
+     * OCR is not pixel-stable: the same line moves a few pixels and changes height a little on
+     * every pass. Copying that noise straight into the overlay made the Arabic boxes "change every
+     * second, sometimes lower, sometimes higher, with a different size" (user report). So:
+     *  - movements smaller than a third of the line height are ignored completely,
+     *  - larger but still noisy movements are smoothed (40 % towards the new box),
+     *  - only a real move (new line of dialogue) replaces the box.
+     */
+    private fun stableBox(current: Box, measured: Box): Box {
+        val toleranceY = maxOf(MIN_JITTER_PX, current.height / 3)
+        val toleranceX = maxOf(MIN_JITTER_PX, current.width / 10)
+        val dy = kotlin.math.abs(current.centerY - measured.centerY)
+        val dx = kotlin.math.abs(current.left - measured.left)
+        val dh = kotlin.math.abs(current.height - measured.height)
+        if (dy <= toleranceY && dx <= toleranceX && dh <= toleranceY) return current
+        val bigMove = dy > toleranceY * 2 || dh > toleranceY * 2 || dx > toleranceX * 3
+        if (bigMove) return measured
+        return Box(
+            left = lerp(current.left, measured.left),
+            top = lerp(current.top, measured.top),
+            right = lerp(current.right, measured.right),
+            bottom = lerp(current.bottom, measured.bottom),
+        )
+    }
+
+    private fun lerp(from: Int, to: Int): Int = (from + (to - from) * SMOOTHING).toInt()
+
     private fun nearSameSpot(a: Box, b: Box): Boolean {
         val verticalDistance = kotlin.math.abs(a.centerY - b.centerY)
         val allowed = maxOf(a.height, b.height, 1) * 0.7f
@@ -290,5 +319,10 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
     fun clear() {
         tracks.clear()
         nextId = 1L
+    }
+
+    private companion object {
+        const val MIN_JITTER_PX = 6
+        const val SMOOTHING = 0.4f
     }
 }

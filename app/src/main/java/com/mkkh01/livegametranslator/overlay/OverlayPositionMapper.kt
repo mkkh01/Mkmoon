@@ -46,11 +46,10 @@ data class OverlayLayoutConfig(
     val maxWidthFraction: Float = 0.94f,
     val edgeMarginFraction: Float = 0.02f,
     /**
-     * AT_TEXT only: the label covers the original text box exactly, grown by this fraction of the
-     * box height. 1.0.5 inflated every label to 42% of the screen width, which is why translations
-     * were scattered all over the page and hid each other.
+     * AT_TEXT only: horizontal growth as a fraction of the box width (0 = exactly the English box).
+     * Kept at 0 on purpose: the Arabic must sit on the English, not around it.
      */
-    val atTextGrowFraction: Float = 0.18f,
+    val atTextGrowFraction: Float = 0f,
     /** Screen fraction used as the smallest readable label height. */
     val atTextMinHeightFraction: Float = 0.022f,
     /**
@@ -105,14 +104,16 @@ object OverlayPositionMapper {
 
             val rect = when (config.positionMode) {
                 OverlayPositionMode.AT_TEXT -> {
-                    // Cover the English text in place: same left edge, same top edge, grown only
-                    // enough to be readable. No centring, no 42%-of-screen inflation.
-                    val grow = original.height * config.atTextGrowFraction
+                    // Exactly the English box: same left, same top, same width. Height only ever
+                    // grows DOWNWARDS when the line is too short to hold readable Arabic, so the
+                    // label can never jump up and down between passes.
+                    val growX = original.width * config.atTextGrowFraction
                     val minReadable = screenH * config.atTextMinHeightFraction
-                    val height = maxOf(original.height + grow * 2f, minReadable)
-                    val width = original.width.coerceAtMost(maxWidth)
-                    val left = original.left.coerceIn(margin, (screenW - width - margin).coerceAtLeast(margin))
-                    val top = (original.top - grow / 2f)
+                    val height = maxOf(original.height, minReadable)
+                    val width = (original.width + growX * 2f).coerceAtMost(maxWidth).coerceAtLeast(1f)
+                    val left = (original.left - growX)
+                        .coerceIn(margin, (screenW - width - margin).coerceAtLeast(margin))
+                    val top = original.top
                         .coerceIn(insetTopPx + margin, (bottomLimit - height).coerceAtLeast(insetTopPx + margin))
                     FloatRect(left, top, left + width, top + height)
                 }

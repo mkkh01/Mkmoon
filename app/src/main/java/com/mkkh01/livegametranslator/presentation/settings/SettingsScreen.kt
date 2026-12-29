@@ -229,6 +229,12 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                     )
                 }
                 SwitchRow(
+                    title = stringResource(R.string.game_mode),
+                    hint = stringResource(R.string.game_mode_hint),
+                    checked = settings.gameMode,
+                    onCheckedChange = viewModel::setGameMode,
+                )
+                SwitchRow(
                     title = stringResource(R.string.battery_saver),
                     hint = stringResource(R.string.battery_saver_hint),
                     checked = settings.batterySaver,

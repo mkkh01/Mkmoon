@@ -38,6 +38,7 @@ class SettingsDataStore(private val context: Context) {
                 ?: defaults.engine,
             remoteUrl = prefs[KEY_REMOTE_URL] ?: defaults.remoteUrl,
             remoteApiKey = prefs[KEY_REMOTE_KEY] ?: defaults.remoteApiKey,
+            gameMode = prefs[KEY_GAME_MODE] ?: defaults.gameMode,
             diagnosticsLogging = prefs[KEY_DIAGNOSTICS] ?: defaults.diagnosticsLogging,
             showOverlay = prefs[KEY_SHOW_OVERLAY] ?: defaults.showOverlay,
         )
@@ -72,6 +73,7 @@ class SettingsDataStore(private val context: Context) {
                 ?: defaults.engine,
             remoteUrl = this[KEY_REMOTE_URL] ?: defaults.remoteUrl,
             remoteApiKey = this[KEY_REMOTE_KEY] ?: defaults.remoteApiKey,
+            gameMode = this[KEY_GAME_MODE] ?: defaults.gameMode,
             diagnosticsLogging = this[KEY_DIAGNOSTICS] ?: defaults.diagnosticsLogging,
             showOverlay = this[KEY_SHOW_OVERLAY] ?: defaults.showOverlay,
         )
@@ -91,6 +93,7 @@ class SettingsDataStore(private val context: Context) {
         this[KEY_ENGINE] = settings.engine.name
         this[KEY_REMOTE_URL] = settings.remoteUrl
         this[KEY_REMOTE_KEY] = settings.remoteApiKey
+        this[KEY_GAME_MODE] = settings.gameMode
         this[KEY_DIAGNOSTICS] = settings.diagnosticsLogging
         this[KEY_SHOW_OVERLAY] = settings.showOverlay
     }
@@ -109,6 +112,7 @@ class SettingsDataStore(private val context: Context) {
         val KEY_ENGINE = stringPreferencesKey("engine_type")
         val KEY_REMOTE_URL = stringPreferencesKey("remote_url")
         val KEY_REMOTE_KEY = stringPreferencesKey("remote_api_key")
+        val KEY_GAME_MODE = booleanPreferencesKey("game_mode")
         val KEY_DIAGNOSTICS = booleanPreferencesKey("diagnostics_logging")
         val KEY_SHOW_OVERLAY = booleanPreferencesKey("show_overlay")
     }

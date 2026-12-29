@@ -15,8 +15,8 @@ android {
         applicationId = "com.mkkh01.livegametranslator"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.0.6"
+        versionCode = 8
+        versionName = "1.0.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -143,4 +143,11 @@ dependencies {
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
+}
+
+// The build machine has 2 GB of RAM: one test worker, small heap, no parallelism.
+tasks.withType<Test>().configureEach {
+    maxParallelForks = 1
+    maxHeapSize = "512m"
+    systemProperty("junit.jupiter.execution.parallel.enabled", "false")
 }

@@ -81,4 +81,31 @@ class OverlayPositionMapperTest {
     fun `empty input produces no labels`() {
         assertTrue(OverlayPositionMapper.place(emptyList(), mapping).isEmpty())
     }
+
+    @Test
+    fun `at-text placement covers the english box exactly`() {
+        val box = Box(100, 800, 400, 860)
+        val placed = OverlayPositionMapper.place(
+            labels = listOf(LabelRequest(7, "طريقة التحكم", box)),
+            mapping = mapping,
+            config = OverlayLayoutConfig(positionMode = OverlayPositionMode.AT_TEXT),
+        ).first()
+        // Screen space: left 200, top 1600, right 800 (height may only grow downwards).
+        assertEquals(200f, placed.rect.left, 0.5f)
+        assertEquals(1600f, placed.rect.top, 0.5f)
+        assertEquals(800f, placed.rect.right, 0.5f)
+    }
+
+    @Test
+    fun `overlapping translations are dropped instead of stacked`() {
+        val placed = OverlayPositionMapper.place(
+            labels = listOf(
+                LabelRequest(1, "الأولى", Box(100, 800, 400, 860)),
+                LabelRequest(2, "الثانية", Box(105, 805, 405, 865)),
+            ),
+            mapping = mapping,
+            config = OverlayLayoutConfig(positionMode = OverlayPositionMode.AT_TEXT),
+        )
+        assertEquals(1, placed.size)
+    }
 }

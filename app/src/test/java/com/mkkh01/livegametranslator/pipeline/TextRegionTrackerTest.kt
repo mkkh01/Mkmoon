@@ -188,4 +188,30 @@ class TextRegionTrackerTest {
         assertEquals(1, third.active.size)
         assertEquals(1, third.duplicatesSkipped)
     }
+
+    @Test
+    fun `ocr jitter does not move a region`() {
+        // The user's report: boxes "change every second, sometimes lower, sometimes higher".
+        val tracker = TextRegionTracker()
+        val stable = Box(100, 800, 900, 860)
+        tracker.update(listOf(block("Speed control method", stable)), nowMs = 1_000)
+        tracker.update(listOf(block("Speed control method", stable)), nowMs = 1_200)
+        repeat(5) { index ->
+            val jittered = Box(100 + index % 3, 800 + (index % 4), 900 + index % 3, 860 + (index % 4))
+            tracker.update(listOf(block("Speed control method", jittered)), nowMs = 1_400L + index * 200)
+        }
+        assertEquals(stable, tracker.snapshot().first().box)
+    }
+
+    @Test
+    fun `a real move of the dialogue updates the region`() {
+        val tracker = TextRegionTracker()
+        tracker.update(listOf(block("Where are you going?")), nowMs = 1_000)
+        tracker.update(listOf(block("Where are you going?")), nowMs = 1_200)
+        val moved = Box(100, 400, 900, 460)
+        tracker.update(listOf(block("Where are you going?", moved)), nowMs = 1_400)
+        // A far move is a different region: the new box appears immediately (the old one is kept
+        // for the anti-flicker grace period and then removed).
+        assertTrue(tracker.snapshot().any { it.box == moved })
+    }
 }

@@ -55,6 +55,8 @@
     <string name="capture_scale_half">نصف الدقة (موصى به)</string>
     <string name="capture_scale_third">ثلث الدقة (أسرع)</string>
     <string name="capture_scale_full">كاملة (أعلى استهلاكًا)</string>
+    <string name="game_mode">وضع الألعاب (أخف وأثبت)</string>
+    <string name="game_mode_hint">يقلل التحليل إلى مسح واحد كل ثانيتين، ويصغّر دقة الالتقاط، ويترجم نصًا واحدًا في المرة. استخدمه إن كان الهاتف يثقل أو يتوقف التطبيق داخل لعبة.</string>
     <string name="battery_saver">وضع توفير البطارية</string>
     <string name="battery_saver_hint">يقلل معدل الالتقاط وحدّ الترجمة المتزامنة.</string>
 
