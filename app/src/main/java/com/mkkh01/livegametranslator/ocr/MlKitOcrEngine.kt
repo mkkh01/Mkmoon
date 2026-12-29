@@ -21,9 +21,10 @@ import kotlinx.coroutines.withContext
  *    before recognition to help with that.
  */
 class MlKitOcrEngine(
-    private val minRegionSidePx: Int = 24,
-    private val upscaleThresholdPx: Int = 720,
-    private val maxUpscale: Int = 2,
+    private val minRegionSidePx: Int = 14,
+    /** Crops narrower than this are enlarged before recognition (small dialogue / UI text). */
+    private val upscaleThresholdPx: Int = 900,
+    private val maxUpscale: Int = 3,
 ) : OcrEngine {
 
     private val recognizer: TextRecognizer =
@@ -47,7 +48,13 @@ class MlKitOcrEngine(
                         .also { crop = it }
                 }
 
-                val upscale = if (base.width < upscaleThresholdPx && maxUpscale > 1) maxUpscale else 1
+                // Only enlarge *crops*: a whole-frame pass is already at native resolution and
+                // blowing it up would just cost time and memory.
+                val upscale = if (safeRegion != null && base.width < upscaleThresholdPx && maxUpscale > 1) {
+                    maxUpscale
+                } else {
+                    1
+                }
                 val target = if (upscale > 1) {
                     Bitmap.createScaledBitmap(base, base.width * upscale, base.height * upscale, true)
                         .also { scaled = it }

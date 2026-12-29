@@ -15,8 +15,8 @@ import com.mkkh01.livegametranslator.overlay.ScreenMapping
 import com.mkkh01.livegametranslator.overlay.TranslationOverlayManager
 import com.mkkh01.livegametranslator.translation.Languages
 import com.mkkh01.livegametranslator.translation.SourceLanguageDetector
-import com.mkkh01.livegametranslator.translation.TranslationRepository
 import com.mkkh01.livegametranslator.translation.TranslationException
+import com.mkkh01.livegametranslator.translation.TranslationRepository
 import com.mkkh01.livegametranslator.translation.TranslationRequest
 import com.mkkh01.livegametranslator.util.Logx
 import kotlinx.coroutines.CoroutineScope
@@ -32,9 +32,15 @@ import kotlinx.coroutines.sync.withPermit
 /**
  * The continuous translation engine:
  *
- * frame -> downscale/luma -> change detection -> OCR of changed regions only ->
- * text tracking (revision ids, de-duplication) -> translation (cache + engine) ->
- * overlay rendering.
+ * frame -> downscale/luma -> change detection -> OCR (changed regions *and* periodic
+ * whole-screen passes) -> text tracking (revision ids, de-duplication) -> translation
+ * (cache + engine) -> overlay rendering.
+ *
+ * Two invariants that took three releases to get right:
+ *  1. the text tracker is updated on **every** frame, so a static screen still reaches its
+ *     stability threshold (1.0.1),
+ *  2. OCR of the whole screen happens at a fixed interval even when nothing changes, so a PDF
+ *     page, a menu or the app drawer is read repeatedly instead of once (1.0.4).
  *
  * Frames are processed on a single worker coroutine with a conflated channel (capacity 1,
  * DROP_OLDEST) so the pipeline can never queue stale work.
@@ -49,16 +55,21 @@ class TranslationPipeline(
     private val scope: CoroutineScope,
     /** Surfaces translation failures to the user (toast/notification) instead of failing silently. */
     private val onUserFacingError: (String) -> Unit = {},
+    /** Whole-screen re-scan period; also the upper bound on how stale a static page can be. */
+    private val scanScheduler: ScanScheduler = ScanScheduler(),
 ) {
     private val tracker = TextRegionTracker()
     private val changeDetector = ChangeDetector()
     private val observationCache = ObservationCache()
     private val frames = Channel<FrameSnapshot>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    private val translationSemaphore = Semaphore(2)
+    private val translationSemaphore = Semaphore(MAX_CONCURRENT_TRANSLATIONS)
 
     private var worker: Job? = null
     private var pixelBuffer: IntArray? = null
     private var lumaBuffer: ByteArray? = null
+
+    /** Cached OCR->language mapping; language identification on 40 blocks per frame is wasteful. */
+    private val languageCache = HashMap<String, String>()
 
     @Volatile
     private var running = false
@@ -66,11 +77,17 @@ class TranslationPipeline(
     @Volatile
     private var paused = false
 
+    /** Translations are held back until the model is downloaded and warmed up (see prepareModels). */
+    @Volatile
+    private var modelsReady = false
+
     @Volatile
     private var lastFrameWidth = 0
 
     @Volatile
     private var lastFrameHeight = 0
+
+    private var lastRenderAtMs = 0L
 
     fun start() {
         if (running) return
@@ -83,12 +100,14 @@ class TranslationPipeline(
         tracker.clear()
         changeDetector.reset()
         observationCache.clear()
+        scanScheduler.reset()
         overlayManager.clearTranslations()
     }
 
     fun resume() {
         paused = false
         changeDetector.requestFullFrame()
+        scanScheduler.requestFullScan()
     }
 
     fun stop() {
@@ -123,13 +142,41 @@ class TranslationPipeline(
         }
     }
 
+    /**
+     * Downloads the offline model and runs one throw-away translation, so the first real line of
+     * dialogue is not delayed by model initialisation (measured at 26 s on a cold model in 1.0.3).
+     */
     fun prepareModels() {
+        if (modelsReady) return
         val current = settings.value
         scope.launch(Dispatchers.IO) {
+            var failure: String? = null
             try {
                 translationRepository.prepare(current.sourceLanguage, current.targetLanguage)
+                val warmUpSource = if (current.sourceLanguage == Languages.AUTO) "en" else current.sourceLanguage
+                if (!sameLanguage(warmUpSource, current.targetLanguage)) {
+                    runCatching {
+                        translationRepository.translate(
+                            TranslationRequest(
+                                text = WARM_UP_SENTENCE,
+                                sourceLanguage = warmUpSource,
+                                targetLanguage = current.targetLanguage,
+                            ),
+                        )
+                    }.onFailure { failure = it.message }
+                }
             } catch (error: Throwable) {
+                failure = error.message
                 diagnostics.log("model preparation failed: ${error.message}")
+            } finally {
+                // Even on failure the pipeline must start requesting translations: the engine then
+                // reports the real error (no network, unsupported pair) to the user instead of the
+                // app silently showing nothing.
+                modelsReady = true
+                diagnostics.onModelsReady()
+                if (failure != null) {
+                    diagnostics.onTranslationFailure(failure ?: "MODEL_PREPARE_FAILED")
+                }
             }
         }
     }
@@ -176,29 +223,37 @@ class TranslationPipeline(
 
         val regions = changeDetector.detect(luma)
         diagnostics.onFrameAnalyzed()
-        val regionsChanged = regions.isNotEmpty()
+        if (regions.isNotEmpty()) diagnostics.onRegionsChanged(regions.size)
 
-        // OCR only runs for regions that actually changed on screen.
-        val freshBlocks = if (regionsChanged) {
-            diagnostics.onRegionsChanged(regions.size)
-            val merged = RegionMerger.merge(regions, maxGapPx = 16)
+        val plan = scanScheduler.decide(System.currentTimeMillis(), regions.size)
+        val freshBlocks: List<OcrTextBlock> = if (plan.runOcr) {
             val ocrStarted = System.currentTimeMillis()
-            val recognized = ocrEngine.recognizeRegions(bitmap, merged)
+            val recognized = try {
+                if (plan.fullScreen) {
+                    diagnostics.onFullScan()
+                    ocrEngine.recognize(bitmap, null)
+                } else {
+                    diagnostics.onRegionScan()
+                    ocrEngine.recognizeRegions(bitmap, RegionMerger.merge(regions, maxGapPx = 16))
+                }
+            } catch (error: Throwable) {
+                Logx.w("ocr failed: ${error.message}")
+                diagnostics.onError(error.message ?: "ocr failed")
+                emptyList()
+            }
             diagnostics.onOcrTime(System.currentTimeMillis() - ocrStarted)
-            if (recognized.isNotEmpty()) diagnostics.onTextsDetected(recognized.size)
+            if (recognized.isNotEmpty()) {
+                diagnostics.onTextsDetected(recognized.size)
+                diagnostics.onOcrPreview(recognized.first().text)
+            }
             recognized
         } else {
             emptyList()
         }
 
-        // The tracker is updated on EVERY frame. On static frames the last known blocks are
-        // re-used, which is what lets a still dialogue reach its stability threshold and finally
-        // get translated (bug fixed in 1.0.1).
-        val observations = observationCache.onAnalyzed(regionsChanged, freshBlocks)
-        if (observations.isEmpty() && !regionsChanged) {
-            // Nothing on screen yet: keep the overlay state as is and wait for the next frame.
-            return
-        }
+        // The tracker is updated on EVERY frame (cached blocks on skipped frames), which is what
+        // lets static content reach its stability threshold and stay translated.
+        val observations = observationCache.onAnalyzed(plan.runOcr, freshBlocks)
 
         val resolved = resolveLanguages(observations, currentSettings)
         val now = System.currentTimeMillis()
@@ -207,40 +262,67 @@ class TranslationPipeline(
             diagnostics.onStaleDropped(update.staleTranslationsDropped)
         }
         diagnostics.onPendingTracks(update.translatable.size)
-        diagnostics.onOcrPreview(observations.firstOrNull()?.text)
 
-        renderOverlay(settings.value)
+        renderOverlay(currentSettings)
+
+        // Until the model is ready every request would fail; the tracks stay pending and are
+        // dispatched on the first frame after warm-up completes.
+        if (!modelsReady) return
 
         for (track in update.translatable) {
             requestTranslation(track, settings.value)
         }
     }
 
+    /**
+     * Assigns a source language to every block and drops blocks that are already in the target
+     * language (an Arabic UI, or our own overlay text reflected back by the capture).
+     */
     private suspend fun resolveLanguages(
         blocks: List<OcrTextBlock>,
         currentSettings: TranslatorSettings,
     ): List<OcrTextBlock> {
+        if (blocks.isEmpty()) return blocks
         val source = currentSettings.sourceLanguage
-        if (source != Languages.AUTO) return blocks.map { it.copy(detectedLanguage = source) }
-        return blocks.map { block ->
-            val detected = runCatching { languageDetector.detect(block.text) }.getOrNull()
-            block.copy(detectedLanguage = detected ?: Languages.guessFromScript(block.text))
+        val target = currentSettings.targetLanguage
+        val resolved = ArrayList<OcrTextBlock>(blocks.size)
+        for (block in blocks) {
+            val language = if (source != Languages.AUTO) {
+                source
+            } else {
+                languageCache[block.text] ?: run {
+                    val detected = runCatching { languageDetector.detect(block.text) }.getOrNull()
+                        ?: Languages.guessFromScript(block.text)
+                    if (languageCache.size > MAX_LANGUAGE_CACHE) languageCache.clear()
+                    languageCache[block.text] = detected
+                    detected
+                }
+            }
+            if (sameLanguage(language, target)) continue
+            resolved.add(block.copy(detectedLanguage = language))
         }
+        return resolved
+    }
+
+    private fun sameLanguage(a: String?, b: String?): Boolean {
+        if (a.isNullOrBlank() || b.isNullOrBlank()) return false
+        return a.substringBefore('-').equals(b.substringBefore('-'), ignoreCase = true)
     }
 
     private fun requestTranslation(track: TrackedRegion, currentSettings: TranslatorSettings) {
-        tracker.markRequested(track.id, track.revision)
-        diagnostics.onTranslationRequested()
         val sourceLanguage = track.language ?: currentSettings.sourceLanguage
         if (sourceLanguage == Languages.AUTO) {
             diagnostics.onTranslationFailure("SOURCE_LANGUAGE_UNRESOLVED")
             return
         }
+        tracker.markRequested(track.id, track.revision)
+        diagnostics.onTranslationRequested()
         scope.launch(Dispatchers.IO) {
             translationSemaphore.withPermit {
+                val startedAt = System.currentTimeMillis()
                 try {
                     val context = tracker.snapshot()
-                        .filter { it.id != track.id }
+                        .filter { it.id != track.id && it.hasTranslation }
                         .map { it.sourceText }
                         .take(3)
                     val result = translationRepository.translate(
@@ -251,10 +333,11 @@ class TranslationPipeline(
                             context = context,
                         ),
                     )
+                    Logx.d("translated '${track.sourceText.take(24)}' in ${System.currentTimeMillis() - startedAt} ms")
                     when (tracker.applyTranslation(track.id, track.revision, result.text)) {
                         ApplyOutcome.APPLIED -> {
                             diagnostics.onTranslationApplied()
-                            renderOverlay(settings.value)
+                            renderOverlay(settings.value, force = true)
                         }
 
                         ApplyOutcome.STALE, ApplyOutcome.UNKNOWN -> {
@@ -265,13 +348,16 @@ class TranslationPipeline(
                     Logx.w("translation failed: ${error.message}")
                     diagnostics.onTranslationFailure(error.message ?: "unknown")
                     tracker.failTranslation(track.id, track.revision, System.currentTimeMillis())
-                    onUserFacingError(error.message ?: getErrorMessage(error))
+                    onUserFacingError(getErrorMessage(error))
                 }
             }
         }
     }
 
-    private fun renderOverlay(currentSettings: TranslatorSettings) {
+    private fun renderOverlay(currentSettings: TranslatorSettings, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastRenderAtMs < MIN_RENDER_INTERVAL_MS) return
+        lastRenderAtMs = now
         val visible = tracker.snapshot().filter { it.hasTranslation }
         if (visible.isEmpty()) {
             overlayManager.render(emptyList(), currentSettings)
@@ -300,5 +386,12 @@ class TranslationPipeline(
 
     private fun recycle(bitmap: Bitmap) {
         if (!bitmap.isRecycled) bitmap.recycle()
+    }
+
+    companion object {
+        const val MAX_CONCURRENT_TRANSLATIONS = 3
+        private const val MAX_LANGUAGE_CACHE = 400
+        private const val MIN_RENDER_INTERVAL_MS = 50L
+        const val WARM_UP_SENTENCE = "Hello"
     }
 }

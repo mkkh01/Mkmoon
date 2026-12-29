@@ -146,4 +146,26 @@ class TextRegionTrackerTest {
         assertEquals(ApplyOutcome.UNKNOWN, tracker.applyTranslation(99, 1, "نص"))
         assertNotNull(tracker.snapshot())
     }
+
+    @Test
+    fun `a screen full of text is fully tracked instead of thrashing`() {
+        // v1.0.3 kept only 10 tracks and evicted the oldest while iterating new blocks, so a
+        // 40-line PDF page ended up with a single translation request. This is that regression.
+        val tracker = TextRegionTracker()
+        val blocks = (1..40).map { index ->
+            block("Result line number $index of the report", Box(20, index * 40, 900, index * 40 + 30))
+        }
+        val first = tracker.update(blocks, nowMs = 1_000)
+        assertEquals(40, first.active.size)
+        val second = tracker.update(blocks, nowMs = 1_200)
+        assertEquals(40, second.active.size)
+        assertEquals(40, second.translatable.size)
+    }
+
+    @Test
+    fun `a two letter ui label is worth translating`() {
+        val tracker = TextRegionTracker()
+        val update = tracker.update(listOf(block("OK")), nowMs = 1_000)
+        assertEquals(1, update.active.size)
+    }
 }

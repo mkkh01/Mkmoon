@@ -1,4 +1,4 @@
-# تقرير التسليم — Live Game Translator 1.0.3
+# تقرير التسليم — Live Game Translator 1.0.4
 
 تاريخ البناء: 2026-12-29 — بيئة البناء: Linux x86_64، JDK 21 (Temurin)، Gradle 8.14.9،
 AGP 8.13.2، Kotlin 2.2.21، Android SDK 36 / build-tools 36.0.0.
@@ -18,26 +18,26 @@ AGP 8.13.2، Kotlin 2.2.21، Android SDK 36 / build-tools 36.0.0.
 | طبقة Overlay فوق اللعبة | ✅ | `overlay/TranslationOverlayManager.kt` + `TranslationCanvasView.kt` |
 | منع الوميض/التكرار/النتائج القديمة | ✅ | `pipeline/TextRegionTracker.kt` (revision ids + grace) |
 | إعدادات اللغة والأداء والمظهر | ✅ | `presentation/settings/**` + DataStore |
-| اختبارات آلية | ✅ 53 اختبار وحدة (كلها ناجحة) | `app/src/test/**` |
+| اختبارات آلية | ✅ 61 اختبار وحدة (كلها ناجحة) | `app/src/test/**` |
 | اختبارات يدوية موثقة | ✅ خطة جاهزة (لم تُنفّذ: لا جهاز) | `docs/TEST_PLAN.md` |
 | تعليمات البناء والتشغيل | ✅ | `README.md`, `docs/BUILD_AND_RELEASE.md`, `docs/TROUBLESHOOTING.md` |
-| APK نهائي | ✅ موقّع ومتحقَّق منه | `apk/live-game-translator-1.0.3-debug.apk` |
+| APK نهائي | ✅ موقّع ومتحقَّق منه | `apk/live-game-translator-1.0.4-debug.apk` |
 
 ## 2. APK
 
 | الخاصية | القيمة |
 |---|---|
-| المسار في المستودع | `apk/live-game-translator-1.0.3-debug.apk` |
+| المسار في المستودع | `apk/live-game-translator-1.0.4-debug.apk` |
 | مسار مخرجات Gradle | `app/build/outputs/apk/debug/app-debug.apk` |
-| الحجم | 63,209,821 بايت (≈60.3 MB) |
-| MD5 | `286a905f337a208f81afac8e64bcb003` |
-| SHA-256 | `4ab25acb8725988bb2e2261ad4e3ce35761582bbb11e3a646385dc1bd63b2f32` |
+| الحجم | 63,211,118 بايت (≈60.3 MB) |
+| MD5 | `503ae64cecb6f3f4a16ecf4e021dc0c6` |
+| SHA-256 | `3f566c1b39f2491088b33e1ad982b9f012ad67a228017382373bb07681c3a616` |
 | نوع البناء | **debug** (isDebuggable) موقّع بمفتاح المشروع الثابت `lgt-dev` |
 | مخططات التوقيع | **V2 ✅ + V3 ✅** (V1 غير مطلوب: minSdk 26) — `apksigner verify` ⇒ **Verifies** |
 | بصمة الشهادة (SHA-256) | `48754d24fdcbd18b4c60dff39960f7afee37e49c4061f80f97d81a918aa2e52f` |
 | الشهادة | `CN=Live Game Translator Dev, OU=Personal, O=mkkh01, L=Tripoli, C=LY` |
 | الحزمة | `com.mkkh01.livegametranslator` |
-| versionName / versionCode | 1.0.3 / 4 |
+| versionName / versionCode | 1.0.4 / 5 |
 | minSdk / targetSdk / compileSdk | 26 / 36 / 36 |
 | ABI | arm64-v8a + armeabi-v7a (حُذفت x86 لتقليل الحجم) |
 | تحقّق | `apksigner verify -v --print-certs` ✅ + `zipalign -c 4` ✅ + `unzip -t` ✅ |

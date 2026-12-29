@@ -27,6 +27,14 @@ data class DiagnosticsSnapshot(
     val translationsRequested: Long = 0,
     val pendingTranslationTracks: Long = 0,
     val lastTranslationError: String? = null,
+    /** How many whole-screen OCR passes ran (the pass that guarantees static pages are read). */
+    val fullScans: Long = 0,
+    /** FULL (whole screen) or REGION (only the areas that changed) for the last OCR pass. */
+    val lastScanMode: String? = null,
+    /** True once the translation model is downloaded and warmed up for the active pair. */
+    val modelsReady: Boolean = false,
+    /** Average latency of the last translation measured after warm-up (ms). */
+    val lastTranslationMs: Long = 0,
     /** Short preview of the last recognised text (RAM only, shown on demand in Diagnostics). */
     val lastOcrPreview: String? = null,
     val lastError: String? = null,
@@ -86,7 +94,11 @@ class DiagnosticsRepository(
         _snapshot.update {
             val samples = it.translationSamples + 1
             val average = ((it.translationAverageMs * it.translationSamples) + ms) / samples
-            it.copy(translationSamples = samples, translationAverageMs = average)
+            it.copy(
+                translationSamples = samples,
+                translationAverageMs = average,
+                lastTranslationMs = ms,
+            )
         }
     }
 
@@ -100,6 +112,18 @@ class DiagnosticsRepository(
 
     fun onStaleDropped(count: Int = 1) {
         _snapshot.update { it.copy(staleResultsDropped = it.staleResultsDropped + count) }
+    }
+
+    fun onFullScan() {
+        _snapshot.update { it.copy(fullScans = it.fullScans + 1, lastScanMode = "FULL") }
+    }
+
+    fun onRegionScan() {
+        _snapshot.update { it.copy(lastScanMode = "REGION") }
+    }
+
+    fun onModelsReady() {
+        _snapshot.update { it.copy(modelsReady = true) }
     }
 
     fun onTranslationRequested() {

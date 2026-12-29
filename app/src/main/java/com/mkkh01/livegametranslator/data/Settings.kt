@@ -16,7 +16,7 @@ data class TranslatorSettings(
     val positionMode: OverlayPositionMode = OverlayPositionMode.AT_TEXT,
     val coverOriginal: Boolean = false,
     val analysisFps: Int = 3,
-    val captureScale: Int = 2,
+    val captureScale: Int = 1,
     val batterySaver: Boolean = false,
     val engine: TranslationEngineType = TranslationEngineType.ON_DEVICE,
     val remoteUrl: String = "",

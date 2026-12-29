@@ -36,12 +36,14 @@ data class TrackerConfig(
     val disappearGraceMs: Long = 700L,
     /** How many times a text must be observed before it is sent to translation. */
     val stabilityObservations: Int = 2,
-    val maxTracks: Int = 10,
+    /** Upper bound of tracked regions. A full PDF page or a launcher grid can hold ~40 texts. */
+    val maxTracks: Int = 64,
     /** Similarity above which two OCR outputs are considered the same text. */
     val sameTextSimilarity: Float = 0.9f,
-    val minLetters: Int = 3,
+    /** Short UI labels ("OK", "HP", "EXIT") are worth translating too. */
+    val minLetters: Int = 2,
     /** A text that stays on screen this long is considered stable even if it was seen once. */
-    val stabilityWindowMs: Long = 400L,
+    val stabilityWindowMs: Long = 300L,
     val maxAttempts: Int = 3,
     val retryDelayMs: Long = 2_500L,
 )
@@ -153,9 +155,19 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
         // 3) brand new regions
         for (block in unmatched) {
             if (tracks.size >= config.maxTracks) {
-                val oldest = tracks.values.minByOrNull { it.lastSeenMs } ?: break
-                tracks.remove(oldest.id)
-                removed.add(oldest.id)
+                // Only evict a region that was NOT seen in this update, so a full screen of text
+                // cannot evict itself over and over (that thrash is why v1.0.3 translated one
+                // line out of 44).
+                val coldest = tracks.values
+                    .filter { it.lastSeenMs < nowMs }
+                    .minByOrNull { it.lastSeenMs }
+                if (coldest == null) {
+                    // Every track is on screen right now: skip this extra block instead of
+                    // destroying live translations.
+                    continue
+                }
+                tracks.remove(coldest.id)
+                removed.add(coldest.id)
             }
             val id = nextId++
             tracks[id] = TrackedRegion(
