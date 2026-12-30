@@ -120,6 +120,7 @@
     <string name="error_reauth_required">أوقف النظام جلسة الالتقاط ولا يمكن استعادتها تلقائيًا — اضغط «إعادة الموافقة على الالتقاط» لبدء جلسة جديدة.</string>
     <string name="notif_reauth_text">أوقف النظام جلسة الالتقاط. اضغط لإعادة الموافقة.</string>
     <string name="action_reauth_capture">إعادة الموافقة على الالتقاط</string>
+    <string name="battery_opt_denied">ألغى التطبيق طلب إيقاف تحسين البطارية. لاستمرار الجلسة فوق الألعاب، سمح بذلك في «الإعدادات ← التطبيقات ← Live Game Translator ← البطارية».</string>
     <string name="error_ocr">تعذر تشغيل محرك استخراج النصوص.</string>
     <string name="error_translation">تعذرت الترجمة. تحقق من إعدادات المحرك.</string>
     <string name="error_no_text">لم يُعثر على نص قابل للترجمة.</string>

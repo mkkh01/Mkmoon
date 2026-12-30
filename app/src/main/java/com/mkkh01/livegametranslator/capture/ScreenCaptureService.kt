@@ -224,8 +224,8 @@ class ScreenCaptureService : Service() {
             return
         }
 
-        // Android 14+ requires the FGS with type mediaProjection to be running before
-        // getMediaProjection() is called.
+        // API 34+ requires the FGS with type mediaProjection to be running before
+        // getMediaProjection() is called; below that a plain foreground start is enough.
         startForegroundCompat()
 
         if (!container.overlayManager.hasPermission()) {
@@ -264,8 +264,9 @@ class ScreenCaptureService : Service() {
                         "stopped by the system while ${if (paused) "paused" else "running"}",
                     )
                     // The system revoked this capture: the in-process projection can never be
-                    // revived (Android 14 throws SecurityException on a second getMediaProjection
-                    // with the same result data). Stop retrying and ask for fresh consent.
+                    // revived — a second getMediaProjection with the same result data throws
+                    // SecurityException on every modern Android version. Stop retrying and ask
+                    // for fresh consent.
                     enterReauthState()
                 }
             }

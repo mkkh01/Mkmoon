@@ -1,6 +1,10 @@
 package com.mkkh01.livegametranslator
 
+import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.PowerManager
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -82,7 +86,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val batteryExemptionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            container.diagnostics.onIncident("تم إيقاف تحسين البطارية لهذا التطبيق")
+            requestScreenCapture()
+        } else {
+            container.diagnostics.onError(getString(R.string.battery_opt_denied))
+        }
+    }
+
     private fun requestScreenCapture() {
+        // OEM power management (Samsung in particular) stops background apps that hold a capture
+        // session when a heavy game runs in the foreground. Exempting the app from battery
+        // optimization first keeps the foreground service — and the projection — alive.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            !isIgnoringBatteryOptimizations()
+        ) {
+            val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                .setData(Uri.parse("package:$packageName"))
+            batteryExemptionLauncher.launch(intent)
+            return
+        }
+        launchCaptureConsent()
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(PowerManager::class.java)
+        return pm?.isIgnoringBatteryOptimizations(packageName) ?: false
+    }
+
+    private fun launchCaptureConsent() {
         val manager = getSystemService(MediaProjectionManager::class.java)
         projectionLauncher.launch(manager.createScreenCaptureIntent())
     }
