@@ -69,6 +69,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // The system revoked the capture while we were away (a game was in the foreground).
+        // Coming back to the app is the perfect moment to ask for fresh consent automatically.
+        val state = container.captureController.state.value
+        if (state.status == com.mkkh01.livegametranslator.core.model.SessionStatus.ERROR &&
+            state.errorCode == com.mkkh01.livegametranslator.core.model.SessionError.PROJECTION_REAUTH_REQUIRED &&
+            !container.captureController.isRunning
+        ) {
+            requestScreenCapture()
+        }
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

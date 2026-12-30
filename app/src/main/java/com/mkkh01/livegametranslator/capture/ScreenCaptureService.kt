@@ -57,7 +57,6 @@ class ScreenCaptureService : Service() {
      */
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
-    private var lastRecreateAtMs = 0L
     private lateinit var container: AppContainer
 
     private var projection: MediaProjection? = null
@@ -76,7 +75,6 @@ class ScreenCaptureService : Service() {
     private var foregroundStarted = false
     private var frameErrors = 0
     private var lastFrameDeliveredAtMs = 0L
-    private var watchdogRecreates = 0
     private var forcedExtraScale = 0
     private var reauthState = false
     private var overloadSinceMs = 0L
@@ -85,40 +83,24 @@ class ScreenCaptureService : Service() {
      * Watches the capture session while it runs.
      *
      * A game can make the projection deliver no frames at all (secure content, OEM game mode) or
-     * make the pipeline choke. Instead of freezing in an error state, the watchdog rebuilds the
-     * virtual display, and if the device is still struggling it lowers the capture resolution by
-     * itself. Only after repeated failures does it stop and report a clear reason.
+     * make the pipeline choke. When frames stop, the in-process projection is already dead on
+     * Android 14: rebuilding it with createVirtualDisplay on the same instance is explicitly
+     * forbidden (SecurityException), so the watchdog does not retry - it switches straight to the
+     * re-grant flow, which is the only way to restore capture. When the device is overloaded it
+     * lowers the capture resolution by itself (valid while the projection is alive).
      */
     private val watchdog = object : Runnable {
         override fun run() {
             if (projection == null || stopping) return
             val now = SystemClock.elapsedRealtime()
             if (lastFrameDeliveredAtMs > 0 && now - lastFrameDeliveredAtMs > NO_FRAME_TIMEOUT_MS) {
-                watchdogRecreates++
-                IncidentLog.record("WATCHDOG", "no frames for ${now - lastFrameDeliveredAtMs} ms (attempt $watchdogRecreates)")
-                if (watchdogRecreates <= MAX_WATCHDOG_RECREATES) {
-                    SystemLog.w(SystemLog.TAG_WATCHDOG, "no frames for ${now - lastFrameDeliveredAtMs} ms, attempt $watchdogRecreates")
-                    try {
-                        recreateCapture()
-                        watchdogRecreates = 0
-                        SystemLog.i(SystemLog.TAG_WATCHDOG, "capture rebuilt successfully")
-                    } catch (error: Throwable) {
-                        watchdogRecreates++
-                        IncidentLog.record("WATCHDOG", "recreate failed: ${error.javaClass.simpleName}")
-                        SystemLog.e(SystemLog.TAG_WATCHDOG, "recreate failed: ${error.javaClass.simpleName}", error)
-                        if (CaptureRecovery.decide(error, watchdogRecreates) == CaptureRecovery.Decision.REAUTH) {
-                            SystemLog.e(SystemLog.TAG_CAPTURE, "giving up on rebuild, switching to re-grant flow")
-                            enterReauthState()
-                            return
-                        }
-                    }
-                } else {
-                    IncidentLog.record("WATCHDOG", "giving up: capture keeps dying (secure content or OEM block)")
-                    SystemLog.e(SystemLog.TAG_CAPTURE, "watchdog gave up after $watchdogRecreates rebuilds, switching to re-grant flow")
-                    enterReauthState()
-                    return
-                }
-                lastFrameDeliveredAtMs = now
+                IncidentLog.record("WATCHDOG", "no frames for ${now - lastFrameDeliveredAtMs} ms")
+                SystemLog.e(
+                    SystemLog.TAG_WATCHDOG,
+                    "no frames for ${now - lastFrameDeliveredAtMs} ms: projection is dead, only fresh consent can restore it",
+                )
+                enterReauthState()
+                return
             }
             val governor = container.loadGovernor
             if (governor.recommendedIntervalMs() >= OVERLOAD_INTERVAL_MS) {
@@ -130,8 +112,14 @@ class ScreenCaptureService : Service() {
                     SystemLog.w(SystemLog.TAG_GOVERNOR, "overloaded for ${now - overloadSinceMs} ms, lowering capture scale to $forcedExtraScale")
                     try {
                         recreateCapture()
+                        SystemLog.i(SystemLog.TAG_GOVERNOR, "capture scale lowered to extra=$forcedExtraScale")
                     } catch (error: Throwable) {
                         IncidentLog.record("WATCHDOG", "downscale recreate failed: ${error.javaClass.simpleName}")
+                        SystemLog.e(SystemLog.TAG_WATCHDOG, "downscale recreate failed: ${error.javaClass.simpleName}", error)
+                        if (CaptureRecovery.decide(error, 1) == CaptureRecovery.Decision.REAUTH) {
+                            enterReauthState()
+                            return
+                        }
                     }
                 }
             } else {
@@ -183,23 +171,12 @@ class ScreenCaptureService : Service() {
         super.onConfigurationChanged(newConfig)
         if (projection == null || stopping) return
         mainHandler.post {
-            // Games switch to landscape on launch; debounce so a burst of callbacks does not
-            // recreate the virtual display several times (which used to be fatal).
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastRecreateAtMs < RECREATE_DEBOUNCE_MS) return@post
-            lastRecreateAtMs = now
-            Logx.i("configuration changed: recreating virtual display")
-            try {
-                recreateCapture()
-            } catch (error: Throwable) {
-                IncidentLog.record("CONFIG", "recreate failed", error)
-                SystemLog.e(SystemLog.TAG_CAPTURE, "configuration-change recreate failed: ${error.javaClass.simpleName}", error)
-                if (CaptureRecovery.decide(error, watchdogRecreates + 1) == CaptureRecovery.Decision.REAUTH) {
-                    enterReauthState()
-                } else {
-                    container.diagnostics.onError("تعذر إعادة ضبط الالتقاط بعد تدوير الشاشة")
-                }
-            }
+            // Games switch to landscape on launch. Recreating the virtual display on the same
+            // MediaProjection instance is forbidden on Android 14 (SecurityException), so the
+            // running capture is kept as-is; the new screen size is picked up on the next
+            // session start.
+            Logx.i("configuration changed: keeping current capture, new size applies next session")
+            SystemLog.i(SystemLog.TAG_CAPTURE, "configuration changed: capture kept as-is (rebuild forbidden on Android 14)")
         }
     }
 
@@ -296,7 +273,6 @@ class ScreenCaptureService : Service() {
 
         createCapture()
         lastFrameDeliveredAtMs = SystemClock.elapsedRealtime()
-        watchdogRecreates = 0
         forcedExtraScale = 0
         overloadSinceMs = 0L
         reauthState = false
@@ -416,6 +392,11 @@ class ScreenCaptureService : Service() {
         SystemLog.i(SystemLog.TAG_CAPTURE, "virtual display created ${captureWidth}x$captureHeight scale=$scale extra=$forcedExtraScale")
     }
 
+    /**
+     * Rebuilds the virtual display on the SAME projection instance. Only valid while the
+     * projection is alive (used for the overload downscale); on Android 14 a second
+     * createVirtualDisplay on a stopped instance is explicitly forbidden.
+     */
     private fun recreateCapture() {
         if (projection == null) return
         runCatching { imageReader?.setOnImageAvailableListener(null, null) }
@@ -575,11 +556,9 @@ class ScreenCaptureService : Service() {
         private const val NOTIFICATION_ID = 4211
         private const val CHANNEL_SESSION = "translation_session"
         private const val MIN_CAPTURE_SIDE = 320
-        private const val RECREATE_DEBOUNCE_MS = 600L
         private const val MAX_LOGGED_FRAME_ERRORS = 5
         private const val WATCHDOG_PERIOD_MS = 3_000L
         private const val NO_FRAME_TIMEOUT_MS = 5_000L
-        private const val MAX_WATCHDOG_RECREATES = 2
         private const val OVERLOAD_INTERVAL_MS = 780L
         private const val OVERLOAD_PATIENCE_MS = 8_000L
         private const val MAX_EXTRA_SCALE = 2

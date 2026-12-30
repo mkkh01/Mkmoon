@@ -58,6 +58,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mkkh01.livegametranslator.R
+import com.mkkh01.livegametranslator.core.model.SessionError
 import com.mkkh01.livegametranslator.core.model.SessionStatus
 import com.mkkh01.livegametranslator.data.TranslatorSettings
 import com.mkkh01.livegametranslator.presentation.theme.LgtMuted
@@ -276,7 +277,13 @@ private fun SessionCard(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                        Text("  " + stringResource(R.string.start_session))
+                        Text(
+                            "  " + if (errorCode == SessionError.PROJECTION_REAUTH_REQUIRED.name) {
+                                stringResource(R.string.action_reauth_capture)
+                            } else {
+                                stringResource(R.string.start_session)
+                            },
+                        )
                     }
                     if (message != null) {
                         Text(message, color = LgtError, style = MaterialTheme.typography.bodySmall)
