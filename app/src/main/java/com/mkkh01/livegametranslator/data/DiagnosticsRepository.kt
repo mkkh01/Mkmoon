@@ -45,7 +45,10 @@ data class DiagnosticsSnapshot(
     val lastTranslationMs: Long = 0,
     /** Short preview of the last recognised text (RAM only, shown on demand in Diagnostics). */
     val lastOcrPreview: String? = null,
+    /** Error of the CURRENT session; cleared as soon as a session runs successfully again. */
     val lastError: String? = null,
+    /** Most recent error of any past session (history, never cleared). */
+    val lastHistoricalError: String? = null,
     /** Current adaptive analysis interval chosen by the load governor (ms). */
     val pacingIntervalMs: Long = 0,
     /** Last recorded incident/crash line, if any (helps diagnose "it stops when I open a game"). */
@@ -70,7 +73,17 @@ class DiagnosticsRepository(
     var loggingEnabled: Boolean = false
 
     fun setSessionStatus(status: SessionStatus, error: String? = null) {
-        _snapshot.update { it.copy(sessionStatus = status, lastError = error ?: it.lastError) }
+        _snapshot.update { current ->
+            when (status) {
+                SessionStatus.RUNNING -> current.copy(
+                    sessionStatus = status,
+                    // A successful new session must not keep showing the previous session's error.
+                    lastHistoricalError = current.lastError ?: current.lastHistoricalError,
+                    lastError = null,
+                )
+                else -> current.copy(sessionStatus = status, lastError = error ?: current.lastError)
+            }
+        }
         if (error != null) log("error: $error")
     }
 

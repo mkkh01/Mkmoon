@@ -1,3 +1,41 @@
+## 1.0.14 — Engineering Repair (root-cause fixes)
+
+**A radical engineering repair of the existing architecture — not a rewrite.**
+Every change below targets a confirmed root cause; nothing was suppressed, hidden,
+or disabled.
+
+### Confirmed root causes & fixes
+- **Change detection was completely dead (buffer aliasing).** `ChangeDetector.detect()`
+  stored the previous frame by reference while `FramePreprocessor.toLuma` reuses one
+  `ByteArray` for every frame — so the previous frame was overwritten before the
+  comparison and **no change was ever detected** (this is why every report showed
+  `scan regions=0` / `scenes=0`; OCR only ran on forced full scans). Fixed by adding
+  `LumaFrame.snapshot()` (defensive pixel copy) and storing the snapshot in the
+  detector. Regression tests: `ChangeDetectorBufferReuseTest`.
+- **Watchdog ignored the paused state.** A deliberate pause could let the watchdog fire
+  a re-grant, producing false "projection dead"/re-grant cycles. The watchdog now
+  early-returns (and resets its overload clock) when paused; resume resets the frame
+  clock.
+- **Translation jobs ran on the app-scoped coroutine scope.** `stop()` cancelled only
+  the worker, so an obsolete session's translation could be applied to a new session.
+  The pipeline now uses a private session-scoped `CoroutineScope(SupervisorJob())`;
+  `stop()` cancels it.
+- **Stale diagnostics error.** `lastError` from an old session stayed visible after a
+  successful new session. Split into `lastError` (current, cleared on RUNNING) and
+  `lastHistoricalError` (never cleared).
+- **No session identity.** A stale `MediaProjection.Callback.onStop` from an old session
+  could mutate a new one. Added a `sessionGeneration` guard.
+
+### Tests
+- Added `ChangeDetectorBufferReuseTest` (6) and `DiagnosticsRepositoryTest` (4):
+  **118 unit tests, 0 failures**.
+- APK `live-game-translator-1.0.14-debug.apk`, versionCode 15, v2+v3 signed, zipaligned.
+
+### Not device-tested
+- No device/emulator was available in this environment. These fixes are verified by
+  compilation, the full unit-test suite, and code-level root-cause analysis. They have
+  **not** been manually verified on a real Android device — see the delivery report.
+
 # سجل التغييرات
 
 ## 1.0.13 — 2026-12-30

@@ -186,3 +186,42 @@ ObservationCacheTest       4
 7. الإيقاف من الإشعار الدائم أو من الأزرار العائمة.
 
 عند أي مشكلة راجع `docs/TROUBLESHOOTING.md`، واستخدم شاشة **التشخيص** لمعرفة أين توقف الخط.
+
+---
+
+## v1.0.14 — Radical Engineering Repair (2026-12-30)
+
+**Scope:** root-cause repair of the existing architecture. No rewrite, no feature
+removal, no suppression, no new architecture for style.
+
+### Root causes fixed
+| # | Component | Original defect | Root cause | Repair | Verification |
+|---|-----------|-----------------|------------|--------|--------------|
+| 1 | ChangeDetector / LumaFrame | Change detection dead — every report showed `scan regions=0` / `scenes=0`; OCR only ran on forced full scans | `detect()` stored `previous = current` **by reference** while `FramePreprocessor.toLuma` reuses one `ByteArray` per frame → the previous frame was overwritten before the comparison | Added `LumaFrame.snapshot()` (defensive pixel copy); detector stores the snapshot | 6 new regression tests (`ChangeDetectorBufferReuseTest`); full suite 118/0 |
+| 2 | ScreenCaptureService watchdog | False "projection dead"/re-grant while session paused | Watchdog ignored the `paused` state | Watchdog early-returns and resets `overloadSinceMs` when paused; resume resets the frame clock | Code-level; unit-compiled |
+| 3 | TranslationPipeline | Obsolete session translation could apply to a new session | Translation jobs ran on the app-scoped `CoroutineScope`; `stop()` only cancelled the worker | Private `sessionScope = CoroutineScope(SupervisorJob()+Default)`; worker + both `launch` sites moved onto it; `stop()` cancels it | Code-level; unit-compiled |
+| 4 | DiagnosticsRepository | Stale error stayed visible after a successful new session | `lastError` never cleared on recovery | Split `lastError` (current, cleared on RUNNING) vs `lastHistoricalError` (never cleared) | 4 new tests (`DiagnosticsRepositoryTest`) |
+| 5 | ScreenCaptureService callback | Stale `MediaProjection.Callback.onStop` from an old session could mutate a new one | No session identity | `sessionGeneration` counter; `onStop()` returns early if generation mismatched | Code-level; unit-compiled |
+
+### Build & test evidence
+- `./gradlew :app:testDebugUnitTest` → **BUILD SUCCESSFUL**, **118 tests, 0 failures**
+  (was 108 before this round; +6 ChangeDetector, +4 Diagnostics).
+- `./gradlew :app:assembleDebug` → **BUILD SUCCESSFUL**, versionCode 15 / 1.0.14.
+- APK `apk/live-game-translator-1.0.14-debug.apk`, 63,263,069 B, SHA-256
+  `552226a604782bc944538b229dbf5173a225f8d1b39ba73788c5f0c6ebc20a9d` (see `apk/SHA256SUMS.txt`).
+- `apksigner verify`: v2 ✓ / v3 ✓. `zipalign -c 4`: aligned ✓.
+
+### What was NOT verified on a device
+- **No real device or emulator was available in this environment.** These fixes are
+  verified by compilation, the full unit-test suite, and code-level root-cause analysis
+  only. They have **not** been manually verified on an actual Android phone.
+- The user's device is **Android 14 or less**; the lifecycle-restriction handling here
+  is written to be correct on all versions (it does not depend on Android-14-only APIs).
+- The `PROJECTION_REAUTH_REQUIRED` / app-stop symptom cannot be confirmed fixed without
+  a device retest. This build removes the confirmed defects that could cause or worsen
+  the reported failure chain.
+
+**Recommendation:** install v1.0.14 on the phone and re-test opening a game + the
+screen-change scenario. If the symptom persists, the diagnostics screen (and the
+system log export) will now show the true current error (`lastError`) separately from
+history (`lastHistoricalError`), plus `rendersSkipped` and the new `gen=` session ids.

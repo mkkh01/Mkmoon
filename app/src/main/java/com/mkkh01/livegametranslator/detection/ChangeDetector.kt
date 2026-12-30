@@ -47,7 +47,9 @@ class ChangeDetector(private val config: ChangeDetectionConfig = ChangeDetection
 
     fun detect(current: LumaFrame): List<Box> {
         val prev = previous
-        previous = current
+        // Defensive copy: the pipeline reuses one luminance buffer per frame, so the previous
+        // frame must be snapshotted before the next frame overwrites it.
+        previous = current.snapshot()
 
         val mustAnalyseAll = fullFramePending ||
             prev == null ||

@@ -77,6 +77,7 @@ class ScreenCaptureService : Service() {
     private var lastFrameDeliveredAtMs = 0L
     private var forcedExtraScale = 0
     private var reauthState = false
+    private var sessionGeneration = 0
     private var overloadSinceMs = 0L
 
     /**
@@ -239,11 +240,14 @@ class ScreenCaptureService : Service() {
         }
 
         projection = mediaProjection
-        SystemLog.i(SystemLog.TAG_SESSION, "session started resultCode=$resultCode engine=${container.settingsState.value.engine}")
+        sessionGeneration++
+        val generation = sessionGeneration
+        SystemLog.i(SystemLog.TAG_SESSION, "session started gen=$generation resultCode=$resultCode engine=${container.settingsState.value.engine}")
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
                 mainHandler.post {
-                    if (stopping) return@post
+                    // A callback from an old session must never touch a new session.
+                    if (stopping || generation != sessionGeneration) return@post
                     Logx.w("projection stopped by system")
                     SystemLog.e(SystemLog.TAG_CAPTURE, "projection stopped by system (paused=$paused)")
                     IncidentLog.record(

@@ -24,6 +24,8 @@ import com.mkkh01.livegametranslator.translation.TranslationRequest
 import com.mkkh01.livegametranslator.util.Logx
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
@@ -57,6 +59,7 @@ class TranslationPipeline(
     private val overlayManager: TranslationOverlayManager,
     private val diagnostics: DiagnosticsRepository,
     private val settings: StateFlow<TranslatorSettings>,
+    /** Application-level scope, kept for API compatibility. The pipeline runs on [sessionScope]. */
     private val scope: CoroutineScope,
     /** Surfaces translation failures to the user (toast/notification) instead of failing silently. */
     private val onUserFacingError: (String) -> Unit = {},
@@ -65,6 +68,12 @@ class TranslationPipeline(
     /** Adaptive pacing: slows the capture rate down when OCR cannot keep up. */
     private val loadGovernor: LoadGovernor = LoadGovernor(),
 ) {
+    /**
+     * Session-owned lifecycle: the worker loop and every translation job run here, and
+     * [stop] cancels the whole scope so obsolete results cannot be applied to a new session.
+     */
+    private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     private val tracker = TextRegionTracker()
     private val changeDetector = ChangeDetector()
     private val sceneDetector = SceneChangeDetector()
@@ -108,7 +117,7 @@ class TranslationPipeline(
     fun start() {
         if (running) return
         running = true
-        worker = scope.launch(Dispatchers.Default) { consumeFrames() }
+        worker = sessionScope.launch(Dispatchers.Default) { consumeFrames() }
     }
 
     fun pause() {
@@ -131,6 +140,9 @@ class TranslationPipeline(
         running = false
         worker?.cancel()
         worker = null
+        // Cancel every in-flight translation of this session: results from a dead session must
+        // never be applied to the next one, and no job may leak past the session.
+        sessionScope.cancel()
         paused = false
         sceneDetector.reset()
         while (true) {
@@ -167,7 +179,7 @@ class TranslationPipeline(
     fun prepareModels() {
         if (modelsReady) return
         val current = settings.value
-        scope.launch(Dispatchers.IO) {
+        sessionScope.launch(Dispatchers.IO) {
             var failure: String? = null
             try {
                 translationRepository.prepare(current.sourceLanguage, current.targetLanguage)
@@ -390,7 +402,7 @@ class TranslationPipeline(
         }
         tracker.markRequested(track.id, track.revision)
         diagnostics.onTranslationRequested()
-        scope.launch(Dispatchers.IO) {
+        sessionScope.launch(Dispatchers.IO) {
             val semaphore = if (currentSettings.gameMode) gameModeSemaphore else translationSemaphore
             semaphore.withPermit {
                 val startedAt = System.currentTimeMillis()

@@ -1,2 +1,1 @@
-live-game-translator-1.0.13-debug.apk  ec9e845a8cb87d7781177af5dc0a77c047423c0471c8ede5b25b1fd8f63d69ef
-live-game-translator-1.0.13-debug.apk  2cd5be161610a7fdd11514a3ff2b7d37
+live-game-translator-1.0.14-debug.apk  552226a604782bc944538b229dbf5173a225f8d1b39ba73788c5f0c6ebc20a9d  d36c427d93ac1e2e444f8814729b34f5

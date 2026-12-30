@@ -19,4 +19,12 @@ data class LumaFrame(
     val pixels: ByteArray,
 ) {
     fun lumaAt(x: Int, y: Int): Int = pixels[y * width + x].toInt() and 0xFF
+
+    /**
+     * Returns a snapshot with its own pixel array. The detector keeps the previous frame across
+     * calls while the pipeline reuses one luminance buffer for every new frame, so without this
+     * copy the previous frame would be overwritten before the comparison and no change would ever
+     * be detected.
+     */
+    fun snapshot(): LumaFrame = LumaFrame(width, height, sourceWidth, sourceHeight, scale, pixels.copyOf())
 }
