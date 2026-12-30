@@ -275,11 +275,18 @@ and pipeline. The unused `CaptureRecovery` helper and its tests were removed bec
 no longer retries/rebuilds a revoked projection.
 
 ### Build and delivery verification
-- Commit pushed to `main`: `67923374a6e11df87f352130125d1a55eca764ae`.
-- Local Gradle tests could not run: the installed Java 27 is unsupported by Gradle 8.14.9.
-  A JDK 21 was provisioned, but local dependency resolution/build remained blocked because the
-  Android SDK and Google Maven artifacts were unreachable from this environment.
-- GitHub Actions validation and APK publication: pending; populate this section with the final
-  test/build results, APK size, SHA-256, release URL, and limitations after the run completes.
+- Final implementation commit on `main`: `7c13fde1c3fd30747d3e65e20d2e884ebb70e9c8`.
+- GitHub Actions run `52859236936`: `testDebugUnitTest`, `assembleDebug`, and artifact upload all
+  succeeded. [View workflow run](https://github.com/mkkh01/Mkmoon/actions/runs/52859236936).
+- APK: `live-game-translator-1.0.15-debug.apk`, 63,228,581 bytes, package
+  `com.mkkh01.livegametranslator`, versionCode 16, minSdk 26, targetSdk 36, ABIs
+  `arm64-v8a` and `armeabi-v7a`.
+- SHA-256: `84101acfef8d11918d3c63a72a6ebf7eb7839556c1a1727788c43d0d7aeee6e7`;
+  MD5: `0129e68219a2efc8333937917043bb9d` (also recorded in `apk/SHA256SUMS.txt`).
+- `apksigner verify`: valid APK Signature Scheme v2 signature. `zipalign -c -v 4` and
+  `unzip -t` both passed. The APK is debug-signed with the Android Debug certificate, not a
+  user-owned release key; installing it over a build signed with a different key may require
+  uninstalling the existing app first.
+- Download: [GitHub release v1.0.15](https://github.com/mkkh01/Mkmoon/releases/tag/v1.0.15).
 - No Android device/emulator or Samsung A34 was available. Official Android documentation could
   not be fetched from this network environment; API behavior still requires device verification.
