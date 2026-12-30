@@ -80,6 +80,9 @@ class ScreenCaptureService : Service() {
     private var frameErrors = 0
     private var lastFrameReceivedAtMs = 0L
     private var lastNoFrameWarningAtMs = 0L
+    @Volatile
+    private var captureCleanupPending = false
+    private var pendingStartIntent: Intent? = null
     private var reauthState = false
     @Volatile
     private var sessionGeneration = 0
@@ -187,6 +190,11 @@ class ScreenCaptureService : Service() {
     private fun startSession(intent: Intent) {
         if (projection != null) {
             Logx.w("session already running")
+            return
+        }
+        if (captureCleanupPending) {
+            pendingStartIntent = intent
+            SystemLog.i(SystemLog.TAG_SESSION, "new consent queued until prior capture resources are released")
             return
         }
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
@@ -347,6 +355,7 @@ class ScreenCaptureService : Service() {
         val activeProjectionCallback = projectionCallback
         val thread = captureThread
         val handler = captureHandler
+        captureCleanupPending = true
         imageReader = null
         virtualDisplay = null
         projectionCallback = null
@@ -387,6 +396,12 @@ class ScreenCaptureService : Service() {
                 SystemLog.e(SystemLog.TAG_CAPTURE, "projection stop failed", error)
             }
             thread?.quitSafely()
+            mainHandler.post {
+                captureCleanupPending = false
+                val pending = pendingStartIntent
+                pendingStartIntent = null
+                if (pending != null && !stopping) startSession(pending)
+            }
         }
         if (handler?.post(closeCaptureResources) != true) closeCaptureResources.run()
     }

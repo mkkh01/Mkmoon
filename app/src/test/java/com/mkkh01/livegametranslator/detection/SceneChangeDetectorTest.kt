@@ -48,11 +48,11 @@ class SceneChangeDetectorTest {
     fun `a broad stable pixel change is reported once as a new scene`() {
         val detector = SceneChangeDetector()
         val initial = ByteArray(16 * 16) { index ->
-            if ((index / 16 + index % 16) % 2 == 0) 20 else 220
+            if ((index / 16 + index % 16) % 2 == 0) 20.toByte() else 220.toByte()
         }
         assertFalse(detector.isNewScene(frame(initial)))
         val newPage = ByteArray(16 * 16) { index ->
-            if ((index / 16 + index % 16) % 2 == 0) 220 else 20
+            if ((index / 16 + index % 16) % 2 == 0) 220.toByte() else 20.toByte()
         }
 
         assertFalse(detector.isNewScene(frame(newPage)))

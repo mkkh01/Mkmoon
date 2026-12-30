@@ -14,7 +14,10 @@ import org.junit.Test
  */
 class ObservationCacheTest {
 
-    private fun block(text: String) = OcrTextBlock(text = text, box = Box(0, 0, 100, 20))
+    private fun block(
+        text: String,
+        box: Box = Box(0, 0, 100, 20),
+    ) = OcrTextBlock(text = text, box = box)
 
     @Test
     fun `changed frame replaces the cache`() {

@@ -225,3 +225,61 @@ removal, no suppression, no new architecture for style.
 screen-change scenario. If the symptom persists, the diagnostics screen (and the
 system log export) will now show the true current error (`lastError`) separately from
 history (`lastHistoricalError`), plus `rendersSkipped` and the new `gen=` session ids.
+
+---
+
+## v1.0.15 — Capture and translation pipeline reliability (2026-12-30)
+
+**Baseline:** `af4ae0a5a8460d00924016a9baa5679f45046dce` (v1.0.14, latest `main`
+before work).
+
+### Confirmed code defects addressed
+- The overload watchdog called `recreateCapture()`, which released and created another
+  `VirtualDisplay` on the same `MediaProjection`. The same watchdog interpreted a frame gap as
+  projection revocation, even though only `MediaProjection.Callback.onStop()` confirms that.
+- Rotation was ignored, while attempting to rebuild the capture was not a valid alternative.
+- Scene detection compared coverage of pixel-change regions, not the captured image, so ordinary
+  motion could be interpreted as a page transition.
+- `ObservationCache` used a Boolean to treat both successful empty OCR and OCR failure as the same
+  result; it also replaced all cached text after a partial scan.
+- `TextRegionTracker.clear()` reset IDs, allowing an old request to collide with a new scene's ID
+  and revision. Tracker calls were also accessed by frame and translation coroutines concurrently.
+- `ParagraphMerger` existed but was not in the live pipeline. Text filtering used only a minimum
+  letter count. Game Mode disabled partial scans and forced lower capture/analysis rates.
+- Shared in-flight translations continued after every requesting consumer had left.
+
+### Changes and regression tests
+- The service creates one `VirtualDisplay` per projection and handles resizing by replacing the
+  `ImageReader` surface; capture cleanup is serialized on the capture thread. The watchdog is
+  paused during Pause, logs frame gaps without requesting consent, and uses `onStop()` for actual
+  revocation.
+- Scene signatures compare coarse luminance and local contrast from captured frames and require a
+  broad, stable change. Added tests for static pages, local motion, a dialogue-sized change that
+  must not trigger a full-scene reset,
+  broad page changes, animated regions, and rotation.
+- OCR cache results now distinguish full success, partial success, and failure. Added tests for
+  partial-area replacement, successful empty results, and failure preservation.
+- Track IDs stay monotonic; scene generation is checked when applying translations. Requests
+  carry session/group/text/revision identity, and scene changes cancel their translation scope.
+- Paragraph grouping now runs before tracking/translation. Text filtering rejects number/symbol
+  noise while preserving short known labels and words. Game Mode keeps partial OCR and configured
+  capture/analysis resolution/rate; it only spaces full scans and serializes translation work.
+- Shared translation jobs are reference-counted: one departing consumer does not cancel shared
+  work, but the last departing consumer does.
+
+**Changed files:** `CHANGELOG.md`, `README.md`, `app/build.gradle.kts`,
+`ScreenCaptureService.kt`, `Settings.kt`, `SceneChangeDetector.kt`, `TextNormalizer.kt`,
+`ObservationCache.kt`, `TextRegionTracker.kt`, `TranslationPipeline.kt`,
+`TranslationModels.kt`, `TranslationRepository.kt`, plus focused tests in data, detection, OCR,
+and pipeline. The unused `CaptureRecovery` helper and its tests were removed because the service
+no longer retries/rebuilds a revoked projection.
+
+### Build and delivery verification
+- Commit pushed to `main`: `67923374a6e11df87f352130125d1a55eca764ae`.
+- Local Gradle tests could not run: the installed Java 27 is unsupported by Gradle 8.14.9.
+  A JDK 21 was provisioned, but local dependency resolution/build remained blocked because the
+  Android SDK and Google Maven artifacts were unreachable from this environment.
+- GitHub Actions validation and APK publication: pending; populate this section with the final
+  test/build results, APK size, SHA-256, release URL, and limitations after the run completes.
+- No Android device/emulator or Samsung A34 was available. Official Android documentation could
+  not be fetched from this network environment; API behavior still requires device verification.
