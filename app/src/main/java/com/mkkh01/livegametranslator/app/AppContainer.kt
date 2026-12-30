@@ -196,7 +196,7 @@ class AppContainer(private val context: Context) {
         val incidents = runCatching { IncidentLog.tail(8) }.getOrDefault(emptyList())
         return buildString {
             appendLine("=== Live Game Translator — تقرير مشكلة ===")
-            appendLine("app: 1.0.8 (code 9)")
+            appendLine("app: ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})")
             appendLine("device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
             appendLine("session: ${session.status} code=${session.errorCode} message=${session.message}")
             appendLine("engine=${current.engine} src=${current.sourceLanguage} dst=${current.targetLanguage} gameMode=${current.gameMode}")
