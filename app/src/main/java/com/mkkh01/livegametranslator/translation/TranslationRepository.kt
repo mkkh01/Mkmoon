@@ -23,7 +23,12 @@ class TranslationRepository(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val mutex = Mutex()
-    private val inFlight = HashMap<String, Deferred<Result<TranslationResult>>>()
+    private data class InFlight(
+        val job: Deferred<Result<TranslationResult>>,
+        var consumers: Int = 0,
+    )
+
+    private val inFlight = HashMap<String, InFlight>()
 
     suspend fun translate(request: TranslationRequest): TranslationResult {
         val engine = engineProvider()
@@ -36,26 +41,32 @@ class TranslationRepository(
         }
         diagnostics?.onCacheMiss()
 
-        val job = mutex.withLock {
+        val entry = mutex.withLock {
             val existing = inFlight[key]
-            if (existing != null) {
-                existing
-            } else {
-                val created = scope.async { runCatching { callEngine(engine, request) } }
-                inFlight[key] = created
-                created
+            val selected = existing ?: InFlight(
+                job = scope.async { runCatching { callEngine(engine, request) } },
+            ).also { inFlight[key] = it }
+            selected.consumers++
+            selected
+        }
+
+        try {
+            val outcome = entry.job.await()
+            val result = outcome.getOrElse { error ->
+                if (error is CancellationException) throw error
+                throw error
+            }
+            cache.put(key, result.text)
+            return result
+        } finally {
+            mutex.withLock {
+                entry.consumers--
+                if (entry.consumers == 0) {
+                    if (inFlight[key] === entry) inFlight.remove(key)
+                    if (!entry.job.isCompleted) entry.job.cancel()
+                }
             }
         }
-
-        val outcome = job.await()
-        mutex.withLock { if (inFlight[key] === job) inFlight.remove(key) }
-
-        val result = outcome.getOrElse { error ->
-            if (error is CancellationException) throw error
-            throw error
-        }
-        cache.put(key, result.text)
-        return result
     }
 
     /** Warms up the engine (e.g. downloads the offline model) for the given pair. */

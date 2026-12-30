@@ -7,6 +7,10 @@ import com.mkkh01.livegametranslator.translation.TranslationRequest
 import com.mkkh01.livegametranslator.translation.TranslationResult
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -91,5 +95,42 @@ class TranslationRepositoryTest {
         repository.translate(TranslationRequest("Hello there", "en", "ar"))
 
         assertEquals(2, engine.calls.get())
+    }
+
+    @Test
+    fun `shared engine work continues while another consumer remains`() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val engine = object : TranslationEngine {
+            override val id = "slow"
+            override val requiresNetwork = false
+            val cancelled = AtomicInteger()
+
+            override suspend fun prepare(sourceLanguage: String, targetLanguage: String) = Unit
+
+            override suspend fun translate(request: TranslationRequest): TranslationResult {
+                started.complete(Unit)
+                try {
+                    delay(Long.MAX_VALUE)
+                } finally {
+                    cancelled.incrementAndGet()
+                }
+                return TranslationResult("translated", id)
+            }
+        }
+        val repository = TranslationRepository(engineProvider = { engine }, scope = this)
+        val request = TranslationRequest("Hello", "en", "ar")
+        val first = async { repository.translate(request) }
+        val second = async { repository.translate(request) }
+        runCurrent()
+        started.await()
+        runCurrent()
+
+        first.cancelAndJoin()
+        runCurrent()
+        assertEquals(0, engine.cancelled.get())
+
+        second.cancelAndJoin()
+        runCurrent()
+        assertEquals(1, engine.cancelled.get())
     }
 }

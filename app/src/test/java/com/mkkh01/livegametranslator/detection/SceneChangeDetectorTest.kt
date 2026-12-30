@@ -1,82 +1,92 @@
 package com.mkkh01.livegametranslator.detection
 
-import com.mkkh01.livegametranslator.core.model.Box
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SceneChangeDetectorTest {
 
-    private val pageTop = listOf(Box(100, 200, 980, 1400))
-    private val pageBottom = listOf(Box(100, 1400, 980, 2300))
+    private fun frame(
+        pixels: ByteArray,
+        sourceWidth: Int = 16,
+        sourceHeight: Int = 16,
+    ) = LumaFrame(16, 16, sourceWidth, sourceHeight, 1, pixels)
+
+    private fun solid(value: Int) = ByteArray(16 * 16) { value.toByte() }
 
     @Test
-    fun `first frame only seeds the baseline`() {
-        val detector = SceneChangeDetector()
-        assertFalse(detector.isNewScene(pageTop, 1080, 2400))
+    fun `first frame only seeds the pixel baseline`() {
+        assertFalse(SceneChangeDetector().isNewScene(frame(solid(30))))
     }
 
     @Test
-    fun `the same screen is not a new scene on every scan`() {
+    fun `static page and small character motion are not new scenes`() {
         val detector = SceneChangeDetector()
-        detector.isNewScene(pageTop, 1080, 2400)
-        for (i in 1..5) {
-            assertFalse("scan $i must stay on the same screen", detector.isNewScene(pageTop, 1080, 2400))
+        val initial = solid(30)
+        assertFalse(detector.isNewScene(frame(initial)))
+
+        val movedCharacter = initial.copyOf()
+        for (y in 2 until 6) for (x in 3 until 7) movedCharacter[y * 16 + x] = 220.toByte()
+        assertFalse(detector.isNewScene(frame(movedCharacter)))
+        assertFalse(detector.isNewScene(frame(initial)))
+        assertFalse(detector.isNewScene(frame(initial)))
+    }
+
+    @Test
+    fun `a small new dialogue panel is detected by OCR but is not a page transition`() {
+        val detector = SceneChangeDetector()
+        val initial = solid(30)
+        detector.isNewScene(frame(initial))
+        val dialogue = initial.copyOf()
+        for (y in 8 until 13) for (x in 3 until 13) dialogue[y * 16 + x] = 210.toByte()
+
+        assertFalse(detector.isNewScene(frame(dialogue)))
+        assertFalse(detector.isNewScene(frame(dialogue)))
+    }
+
+    @Test
+    fun `a broad stable pixel change is reported once as a new scene`() {
+        val detector = SceneChangeDetector()
+        val initial = ByteArray(16 * 16) { index ->
+            if ((index / 16 + index % 16) % 2 == 0) 20 else 220
+        }
+        assertFalse(detector.isNewScene(frame(initial)))
+        val newPage = ByteArray(16 * 16) { index ->
+            if ((index / 16 + index % 16) % 2 == 0) 220 else 20
+        }
+
+        assertFalse(detector.isNewScene(frame(newPage)))
+        assertTrue(detector.isNewScene(frame(newPage)))
+        assertFalse(detector.isNewScene(frame(newPage)))
+    }
+
+    @Test
+    fun `repeating localized background motion does not become a scene transition`() {
+        val detector = SceneChangeDetector()
+        val initial = solid(90)
+        detector.isNewScene(frame(initial))
+        repeat(8) { index ->
+            val movingBackground = initial.copyOf()
+            val left = if (index % 2 == 0) 1 else 5
+            for (y in 2 until 7) for (x in left until left + 5) {
+                movingBackground[y * 16 + x] = 170.toByte()
+            }
+            assertFalse(detector.isNewScene(frame(movingBackground)))
         }
     }
 
     @Test
-    fun `a page turn is a new scene`() {
+    fun `captured content rotation starts a new scene`() {
         val detector = SceneChangeDetector()
-        detector.isNewScene(pageTop, 1080, 2400)
-        assertTrue(detector.isNewScene(pageBottom, 1080, 2400))
+        assertFalse(detector.isNewScene(frame(solid(30))))
+        assertTrue(detector.isNewScene(frame(solid(30), sourceWidth = 24, sourceHeight = 16)))
     }
 
     @Test
-    fun `a small scroll is not a new scene`() {
+    fun `reset seeds a fresh baseline`() {
         val detector = SceneChangeDetector()
-        detector.isNewScene(pageTop, 1080, 2400)
-        val shifted = listOf(Box(100, 240, 980, 1440))
-        assertFalse(detector.isNewScene(shifted, 1080, 2400))
-    }
-
-    @Test
-    fun `a zoom that moves most of the text is a new scene`() {
-        val detector = SceneChangeDetector()
-        detector.isNewScene(pageTop, 1080, 2400)
-        val zoomed = listOf(Box(100, 200, 400, 500))
-        assertTrue(detector.isNewScene(zoomed, 1080, 2400))
-    }
-
-    @Test
-    fun `overlapping regions cannot fake a new scene`() {
-        val detector = SceneChangeDetector()
-        val overlapping = listOf(Box(0, 0, 1080, 200), Box(0, 0, 1080, 200), Box(0, 0, 1080, 200))
-        detector.isNewScene(overlapping, 1080, 2340)
-        assertFalse(detector.isNewScene(overlapping, 1080, 2340))
-    }
-
-    @Test
-    fun `many regions appearing at once are a new scene`() {
-        val detector = SceneChangeDetector()
-        detector.isNewScene(listOf(Box(100, 200, 980, 1400)), 1080, 2400)
-        val dense = (0 until 9).map { Box(0, it * 100, 300, it * 100 + 60) }
-        assertTrue(detector.isNewScene(dense, 1080, 2400))
-    }
-
-    @Test
-    fun `an empty change list is not a new scene and keeps the baseline`() {
-        val detector = SceneChangeDetector()
-        detector.isNewScene(pageTop, 1080, 2400)
-        assertFalse(detector.isNewScene(emptyList(), 1080, 2400))
-        assertFalse(detector.isNewScene(pageTop, 1080, 2400))
-    }
-
-    @Test
-    fun `reset starts over from a fresh baseline`() {
-        val detector = SceneChangeDetector()
-        detector.isNewScene(pageTop, 1080, 2400)
+        detector.isNewScene(frame(solid(30)))
         detector.reset()
-        assertFalse(detector.isNewScene(pageBottom, 1080, 2400))
+        assertFalse(detector.isNewScene(frame(solid(220))))
     }
 }

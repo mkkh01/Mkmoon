@@ -18,11 +18,26 @@ class TextNormalizerTest {
     }
 
     @Test
-    fun `short or numeric text is not translatable`() {
+    fun `noise and numeric text are not translatable`() {
         assertFalse(TextNormalizer.isTranslatable("12"))
-        assertFalse(TextNormalizer.isTranslatable("ok"))
         assertFalse(TextNormalizer.isTranslatable("•••"))
+        assertFalse(TextNormalizer.isTranslatable("A1_!"))
         assertTrue(TextNormalizer.isTranslatable("Continue the quest"))
+    }
+
+    @Test
+    fun `short useful game labels and words remain translatable`() {
+        assertTrue(TextNormalizer.isTranslatable("OK"))
+        assertTrue(TextNormalizer.isTranslatable("HP"))
+        assertTrue(TextNormalizer.isTranslatable("LV 5"))
+        assertTrue(TextNormalizer.isTranslatable("to"))
+        assertTrue(TextNormalizer.isTranslatable("من"))
+    }
+
+    @Test
+    fun `numbers do not make a label-like string useful by themselves`() {
+        assertFalse(TextNormalizer.isTranslatable("999XP000000"))
+        assertFalse(TextNormalizer.isTranslatable("!!!"))
     }
 
     @Test

@@ -1,3 +1,24 @@
+## 1.0.15 — Capture and pipeline reliability
+
+### Root-cause repairs
+- Keep one `VirtualDisplay` for each `MediaProjection`; resize it and replace its
+  `ImageReader` surface in place when captured dimensions change.
+- Treat a missing frame as a diagnostic only. A new consent flow starts only after
+  `MediaProjection.Callback.onStop()`. Pause removes the watchdog and resume resets its clocks.
+- Detect scene transitions from a compact luminance signature and require a broad, persistent
+  pixel change instead of treating changed-pixel boxes as page identity.
+- Separate successful full scans, successful partial scans, and OCR failures. Partial scans only
+  replace cached observations inside the scanned bounds; failures preserve the last good result.
+- Keep text IDs monotonic across scene clears, attach session/scene/group/source/revision identity
+  to translation requests, and reject late results using session cancellation and generation checks.
+- Use paragraph grouping in the live translation path, improve OCR noise filtering while retaining
+  common short game labels, and cancel shared translation work when its last consumer leaves.
+- Game Mode retains partial scans and does not force a lower capture resolution or analysis rate.
+
+### Regression coverage
+- Added pixel-scene, partial/full/failure cache, short-label/noise, stale-scene identity, and shared
+  translation cancellation tests.
+
 ## 1.0.14 — Engineering Repair (root-cause fixes)
 
 **A radical engineering repair of the existing architecture — not a rewrite.**

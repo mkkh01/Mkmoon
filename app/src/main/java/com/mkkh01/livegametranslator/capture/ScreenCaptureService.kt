@@ -61,67 +61,59 @@ class ScreenCaptureService : Service() {
 
     private var projection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
+    @Volatile
     private var virtualDisplay: VirtualDisplay? = null
+    @Volatile
     private var imageReader: ImageReader? = null
+    @Volatile
     private var pipeline: TranslationPipeline? = null
 
     private var lastFrameAtMs = 0L
-    private var screenWidth = 0
-    private var screenHeight = 0
     private var captureWidth = 0
     private var captureHeight = 0
+    private var captureDensityDpi = 0
+    @Volatile
     private var paused = false
+    @Volatile
     private var stopping = false
     private var foregroundStarted = false
     private var frameErrors = 0
-    private var lastFrameDeliveredAtMs = 0L
-    private var forcedExtraScale = 0
+    private var lastFrameReceivedAtMs = 0L
+    private var lastNoFrameWarningAtMs = 0L
     private var reauthState = false
+    @Volatile
     private var sessionGeneration = 0
     private var overloadSinceMs = 0L
 
     /**
      * Watches the capture session while it runs.
      *
-     * A game can make the projection deliver no frames at all (secure content, OEM game mode) or
-     * make the pipeline choke. When frames stop, the in-process projection is already dead on
-     * Android 14: rebuilding it with createVirtualDisplay on the same instance is explicitly
-     * forbidden (SecurityException), so the watchdog does not retry - it switches straight to the
-     * re-grant flow, which is the only way to restore capture. When the device is overloaded it
-     * lowers the capture resolution by itself (valid while the projection is alive).
+     * A missing frame is a diagnostic, not proof that Android stopped MediaProjection. Only
+     * Callback.onStop is authoritative for revocation. LoadGovernor already paces analysis, so
+     * this watchdog must never rebuild the VirtualDisplay on the same projection.
      */
     private val watchdog = object : Runnable {
         override fun run() {
-            if (projection == null || stopping) return
+            if (projection == null || stopping || paused) return
             val now = SystemClock.elapsedRealtime()
-            if (lastFrameDeliveredAtMs > 0 && now - lastFrameDeliveredAtMs > NO_FRAME_TIMEOUT_MS) {
-                IncidentLog.record("WATCHDOG", "no frames for ${now - lastFrameDeliveredAtMs} ms")
-                SystemLog.e(
+            if (lastFrameReceivedAtMs > 0 && now - lastFrameReceivedAtMs > NO_FRAME_TIMEOUT_MS &&
+                (lastNoFrameWarningAtMs == 0L ||
+                    now - lastNoFrameWarningAtMs > NO_FRAME_WARNING_INTERVAL_MS)
+            ) {
+                lastNoFrameWarningAtMs = now
+                IncidentLog.record("WATCHDOG", "no captured image for ${now - lastFrameReceivedAtMs} ms")
+                SystemLog.w(
                     SystemLog.TAG_WATCHDOG,
-                    "no frames for ${now - lastFrameDeliveredAtMs} ms: projection is dead, only fresh consent can restore it",
+                    "no captured image for ${now - lastFrameReceivedAtMs} ms; awaiting MediaProjection callback",
                 )
-                enterReauthState()
-                return
             }
             val governor = container.loadGovernor
             if (governor.recommendedIntervalMs() >= OVERLOAD_INTERVAL_MS) {
                 if (overloadSinceMs == 0L) overloadSinceMs = now
-                if (now - overloadSinceMs > OVERLOAD_PATIENCE_MS && forcedExtraScale < MAX_EXTRA_SCALE) {
-                    forcedExtraScale++
+                if (now - overloadSinceMs > OVERLOAD_PATIENCE_MS) {
                     overloadSinceMs = now
-                    IncidentLog.record("WATCHDOG", "device is overloaded: lowering capture resolution (extra scale $forcedExtraScale)")
-                    SystemLog.w(SystemLog.TAG_GOVERNOR, "overloaded for ${now - overloadSinceMs} ms, lowering capture scale to $forcedExtraScale")
-                    try {
-                        recreateCapture()
-                        SystemLog.i(SystemLog.TAG_GOVERNOR, "capture scale lowered to extra=$forcedExtraScale")
-                    } catch (error: Throwable) {
-                        IncidentLog.record("WATCHDOG", "downscale recreate failed: ${error.javaClass.simpleName}")
-                        SystemLog.e(SystemLog.TAG_WATCHDOG, "downscale recreate failed: ${error.javaClass.simpleName}", error)
-                        if (CaptureRecovery.decide(error, 1) == CaptureRecovery.Decision.REAUTH) {
-                            enterReauthState()
-                            return
-                        }
-                    }
+                    IncidentLog.record("WATCHDOG", "analysis remains paced at ${governor.recommendedIntervalMs()} ms")
+                    SystemLog.w(SystemLog.TAG_GOVERNOR, "device remains overloaded; capture surface retained and analysis paced")
                 }
             } else {
                 overloadSinceMs = 0L
@@ -148,6 +140,7 @@ class ScreenCaptureService : Service() {
             ACTION_PAUSE -> {
                 if (pipeline != null) {
                     paused = true
+                    mainHandler.removeCallbacks(watchdog)
                     pipeline?.pause()
                     container.overlayManager.setPaused(true)
                     container.captureController.onServiceState(SessionStatus.PAUSED)
@@ -158,10 +151,15 @@ class ScreenCaptureService : Service() {
             ACTION_RESUME -> {
                 if (pipeline != null) {
                     paused = false
+                    lastFrameReceivedAtMs = SystemClock.elapsedRealtime()
+                    lastNoFrameWarningAtMs = 0L
+                    lastFrameAtMs = 0L
                     pipeline?.resume()
                     container.overlayManager.setPaused(false)
                     container.captureController.onServiceState(SessionStatus.RUNNING)
                     updateNotification()
+                    mainHandler.removeCallbacks(watchdog)
+                    mainHandler.postDelayed(watchdog, WATCHDOG_PERIOD_MS)
                 }
             }
         }
@@ -171,13 +169,11 @@ class ScreenCaptureService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (projection == null || stopping) return
-        mainHandler.post {
-            // Games switch to landscape on launch. Recreating the virtual display on the same
-            // MediaProjection instance is forbidden on Android 14 (SecurityException), so the
-            // running capture is kept as-is; the new screen size is picked up on the next
-            // session start.
-            Logx.i("configuration changed: keeping current capture, new size applies next session")
-            SystemLog.i(SystemLog.TAG_CAPTURE, "configuration changed: capture kept as-is (rebuild forbidden on Android 14)")
+        val generation = sessionGeneration
+        ensureCaptureThread().post {
+            if (stopping || generation != sessionGeneration) return@post
+            val (width, height) = currentScreenSize()
+            resizeCapture(width, height)
         }
     }
 
@@ -261,6 +257,14 @@ class ScreenCaptureService : Service() {
                     enterReauthState()
                 }
             }
+
+            override fun onCapturedContentResize(width: Int, height: Int) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+                ensureCaptureThread().post {
+                    if (stopping || generation != sessionGeneration) return@post
+                    resizeCapture(width, height)
+                }
+            }
         }
         projectionCallback = callback
         mediaProjection.registerCallback(callback, mainHandler)
@@ -276,8 +280,7 @@ class ScreenCaptureService : Service() {
         newPipeline.prepareModels()
 
         createCapture()
-        lastFrameDeliveredAtMs = SystemClock.elapsedRealtime()
-        forcedExtraScale = 0
+        lastFrameReceivedAtMs = SystemClock.elapsedRealtime()
         overloadSinceMs = 0L
         reauthState = false
         mainHandler.removeCallbacks(watchdog)
@@ -338,22 +341,54 @@ class ScreenCaptureService : Service() {
 
     private fun releaseEverything() {
         mainHandler.removeCallbacks(watchdog)
-        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
-        runCatching { imageReader?.close() }
+        val reader = imageReader
+        val display = virtualDisplay
+        val activeProjection = projection
+        val activeProjectionCallback = projectionCallback
+        val thread = captureThread
+        val handler = captureHandler
         imageReader = null
-        runCatching { virtualDisplay?.release() }
         virtualDisplay = null
-        projectionCallback?.let { callback -> runCatching { projection?.unregisterCallback(callback) } }
         projectionCallback = null
-        runCatching { projection?.stop() }
         projection = null
         pipeline?.stop()
         pipeline = null
         container.overlayManager.detach()
         container.overlayManager.clearTranslations()
-        runCatching { captureThread?.quitSafely() }
         captureThread = null
         captureHandler = null
+        val closeCaptureResources = Runnable {
+            try {
+                display?.setSurface(null)
+            } catch (error: Exception) {
+                SystemLog.e(SystemLog.TAG_CAPTURE, "virtual display surface detach failed", error)
+            }
+            try {
+                display?.release()
+            } catch (error: Exception) {
+                SystemLog.e(SystemLog.TAG_CAPTURE, "virtual display release failed", error)
+            }
+            reader?.let {
+                try {
+                    it.setOnImageAvailableListener(null, null)
+                    it.close()
+                } catch (error: Exception) {
+                    SystemLog.e(SystemLog.TAG_CAPTURE, "image reader close failed", error)
+                }
+            }
+            try {
+                activeProjectionCallback?.let { activeProjection?.unregisterCallback(it) }
+            } catch (error: Exception) {
+                SystemLog.e(SystemLog.TAG_CAPTURE, "projection callback unregister failed", error)
+            }
+            try {
+                activeProjection?.stop()
+            } catch (error: Exception) {
+                SystemLog.e(SystemLog.TAG_CAPTURE, "projection stop failed", error)
+            }
+            thread?.quitSafely()
+        }
+        if (handler?.post(closeCaptureResources) != true) closeCaptureResources.run()
     }
 
     private fun ensureCaptureThread(): Handler {
@@ -371,12 +406,10 @@ class ScreenCaptureService : Service() {
         val currentProjection = projection ?: return
         val settings = container.settingsState.value
         val (w, h) = currentScreenSize()
-        screenWidth = w
-        screenHeight = h
-        val scale = (settings.effectiveCaptureScale + forcedExtraScale).coerceIn(1, 3)
-        captureWidth = (w / scale).coerceAtLeast(MIN_CAPTURE_SIDE)
-        captureHeight = (h / scale).coerceAtLeast(MIN_CAPTURE_SIDE)
-        val densityDpi = (resources.displayMetrics.densityDpi / scale).coerceAtLeast(120)
+        val (width, height, densityDpi) = captureSize(w, h, settings.effectiveCaptureScale)
+        captureWidth = width
+        captureHeight = height
+        captureDensityDpi = densityDpi
 
         val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 3)
         imageReader = reader
@@ -393,26 +426,78 @@ class ScreenCaptureService : Service() {
             mainHandler,
         )
         Logx.i("capture started ${captureWidth}x$captureHeight (screen ${w}x$h)")
-        SystemLog.i(SystemLog.TAG_CAPTURE, "virtual display created ${captureWidth}x$captureHeight scale=$scale extra=$forcedExtraScale")
+        SystemLog.i(SystemLog.TAG_CAPTURE, "virtual display created ${captureWidth}x$captureHeight scale=${settings.effectiveCaptureScale}")
     }
 
-    /**
-     * Rebuilds the virtual display on the SAME projection instance. Only valid while the
-     * projection is alive (used for the overload downscale); on Android 14 a second
-     * createVirtualDisplay on a stopped instance is explicitly forbidden.
-     */
-    private fun recreateCapture() {
-        if (projection == null) return
-        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
-        runCatching { imageReader?.close() }
-        imageReader = null
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
-        container.overlayManager.clearTranslations()
-        createCapture()
+    private fun captureSize(width: Int, height: Int, requestedScale: Int): Triple<Int, Int, Int> {
+        val scale = requestedScale.coerceIn(1, 3)
+        return Triple(
+            (width / scale).coerceAtLeast(MIN_CAPTURE_SIDE),
+            (height / scale).coerceAtLeast(MIN_CAPTURE_SIDE),
+            (resources.displayMetrics.densityDpi / scale).coerceAtLeast(120),
+        )
+    }
+
+    /** Replaces the reader surface in-place; one projection creates exactly one VirtualDisplay. */
+    private fun resizeCapture(contentWidth: Int, contentHeight: Int) {
+        val display = virtualDisplay ?: return
+        if (contentWidth <= 0 || contentHeight <= 0) return
+        val settings = container.settingsState.value
+        val (newWidth, newHeight, densityDpi) =
+            captureSize(contentWidth, contentHeight, settings.effectiveCaptureScale)
+        if (newWidth == captureWidth && newHeight == captureHeight) {
+            if (densityDpi != captureDensityDpi) {
+                try {
+                    display.resize(newWidth, newHeight, densityDpi)
+                    captureDensityDpi = densityDpi
+                } catch (error: Exception) {
+                    IncidentLog.record("CAPTURE_RESIZE", "density update failed", error)
+                    SystemLog.e(SystemLog.TAG_CAPTURE, "virtual display density update failed", error)
+                    container.diagnostics.onError("capture density update failed: ${error.message ?: error.javaClass.simpleName}")
+                }
+            }
+            return
+        }
+
+        val newReader = ImageReader.newInstance(newWidth, newHeight, PixelFormat.RGBA_8888, 3)
+        newReader.setOnImageAvailableListener({ reader -> onImageAvailable(reader) }, ensureCaptureThread())
+        val oldReader = imageReader
+        val oldWidth = captureWidth
+        val oldHeight = captureHeight
+        val oldDensityDpi = captureDensityDpi
+        try {
+            display.setSurface(newReader.surface)
+            display.resize(newWidth, newHeight, densityDpi)
+        } catch (error: Exception) {
+            try {
+                display.setSurface(oldReader?.surface)
+                display.resize(oldWidth, oldHeight, oldDensityDpi)
+            } catch (rollbackError: Exception) {
+                SystemLog.e(SystemLog.TAG_CAPTURE, "virtual display resize rollback failed", rollbackError)
+            }
+            newReader.setOnImageAvailableListener(null, null)
+            newReader.close()
+            IncidentLog.record("CAPTURE_RESIZE", "surface resize failed", error)
+            SystemLog.e(SystemLog.TAG_CAPTURE, "virtual display resize failed", error)
+            container.diagnostics.onError("capture resize failed: ${error.message ?: error.javaClass.simpleName}")
+            return
+        }
+        imageReader = newReader
+        captureWidth = newWidth
+        captureHeight = newHeight
+        captureDensityDpi = densityDpi
+        try {
+            oldReader?.setOnImageAvailableListener(null, null)
+            oldReader?.close()
+        } catch (error: Exception) {
+            SystemLog.e(SystemLog.TAG_CAPTURE, "retired image reader close failed", error)
+        }
+        lastFrameAtMs = 0L
+        SystemLog.i(SystemLog.TAG_CAPTURE, "virtual display resized in place ${newWidth}x$newHeight")
     }
 
     private fun onImageAvailable(reader: ImageReader) {
+        if (reader !== imageReader) return
         val image = try {
             reader.acquireLatestImage()
         } catch (error: Throwable) {
@@ -421,6 +506,8 @@ class ScreenCaptureService : Service() {
         } ?: return
 
         try {
+            if (reader !== imageReader) return
+            lastFrameReceivedAtMs = SystemClock.elapsedRealtime()
             if (paused || stopping) return
             // The governor slows us down automatically when OCR cannot keep up (games).
             val settingsInterval = container.settingsState.value.analysisIntervalMs
@@ -431,7 +518,6 @@ class ScreenCaptureService : Service() {
             lastFrameAtMs = now
 
             val bitmap = BitmapUtils.imageToBitmap(image) ?: return
-            lastFrameDeliveredAtMs = SystemClock.elapsedRealtime()
             container.diagnostics.onFrameCaptured()
             container.diagnostics.onPacing(governorInterval)
             pipeline?.submit(FrameSnapshot(bitmap = bitmap, capturedAtMs = System.currentTimeMillis()))
@@ -565,7 +651,7 @@ class ScreenCaptureService : Service() {
         private const val NO_FRAME_TIMEOUT_MS = 5_000L
         private const val OVERLOAD_INTERVAL_MS = 780L
         private const val OVERLOAD_PATIENCE_MS = 8_000L
-        private const val MAX_EXTRA_SCALE = 2
+        private const val NO_FRAME_WARNING_INTERVAL_MS = 30_000L
 
         fun startIntent(context: Context, resultCode: Int, data: Intent): Intent =
             Intent(context, ScreenCaptureService::class.java)

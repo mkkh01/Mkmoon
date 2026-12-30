@@ -1,89 +1,129 @@
 package com.mkkh01.livegametranslator.detection
 
-import com.mkkh01.livegametranslator.core.model.Box
-
 /**
- * Distinguishes "the screen content changed" from "the same screen was re-read".
+ * Detects broad, persistent changes in captured pixels. Changed-pixel regions are deliberately
+ * not used here: moving sprites and animated HUD elements do not identify a new page or scene.
  *
- * A page turn, opening another document, zooming in/out and returning to the launcher replace
- * most of the screen at once. At those moments the previous translations are worthless: they must
- * disappear immediately and the new screen must be translated straight away (without waiting for
- * the stability window), otherwise the user sees old Arabic sitting on new English text — the lag
- * that was reported.
- *
- * A text-heavy page, however, must NOT count as a new scene on every scan: the detector compares
- * the covered area of the current frame against the previous frame and only reports a new scene
- * when the covered cells moved apart or the region count jumped. The first frame only seeds the
- * baseline. Stateful on purpose; call [reset] when a session restarts.
- *
- * Pure Kotlin, unit tested.
+ * A candidate must differ across most of the image and then remain visually stable in the next
+ * analyzed frame. This avoids treating ordinary local motion and animated backgrounds as page
+ * transitions. The compact luminance grid keeps the comparison inexpensive.
  */
 class SceneChangeDetector {
 
-    companion object {
-        private const val GRID = 32
-        /** Above this overlap (Jaccard of covered cells) the two frames are the same screen. */
-        const val DEFAULT_MATCH_RATIO = 0.55f
+    private data class Signature(
+        val sourceWidth: Int,
+        val sourceHeight: Int,
+        // Average luminance and local contrast per cell.
+        val cells: ByteArray,
+    )
 
-        /** More regions appearing/disappearing at once than this also counts as a new scene. */
-        const val DEFAULT_REGION_COUNT_DELTA = 4
-    }
+    private var baseline: Signature? = null
+    private var candidate: Signature? = null
 
-    private var lastCovered: BooleanArray? = null
-    private var lastRegionCount = 0
-
-    /**
-     * @return true only when the covered area differs enough from the previous frame.
-     */
-    fun isNewScene(
-        regions: List<Box>,
-        frameWidth: Int,
-        frameHeight: Int,
-        matchRatio: Float = DEFAULT_MATCH_RATIO,
-        regionCountDelta: Int = DEFAULT_REGION_COUNT_DELTA,
-    ): Boolean {
-        if (regions.isEmpty() || frameWidth <= 0 || frameHeight <= 0) return false
-
-        val covered = coverageGrid(regions, frameWidth, frameHeight)
-        val previous = lastCovered
-        val previousCount = lastRegionCount
-        lastCovered = covered
-        lastRegionCount = regions.size
-        if (previous == null) return false // first frame only seeds the baseline
-
-        var intersection = 0
-        var union = 0
-        for (i in previous.indices) {
-            val a = previous[i]
-            val b = covered[i]
-            if (a || b) union++
-            if (a && b) intersection++
+    fun isNewScene(frame: LumaFrame): Boolean {
+        if (frame.width <= 0 || frame.height <= 0 || frame.pixels.isEmpty()) return false
+        val current = signature(frame)
+        val previous = baseline
+        if (previous == null) {
+            baseline = current
+            return false
         }
-        val overlap = if (union == 0) 1f else intersection.toFloat() / union.toFloat()
-        val jump = kotlin.math.abs(regions.size - previousCount)
-        return overlap < matchRatio || jump > regionCountDelta
-    }
+        if (previous.sourceWidth != current.sourceWidth ||
+            previous.sourceHeight != current.sourceHeight
+        ) {
+            baseline = current
+            candidate = null
+            return true
+        }
 
-    /** Coverage of the current frame on a coarse grid; overlapping boxes are never counted twice. */
-    private fun coverageGrid(regions: List<Box>, frameWidth: Int, frameHeight: Int): BooleanArray {
-        val covered = BooleanArray(GRID * GRID)
-        for (region in regions) {
-            if (region.isEmpty) continue
-            val c0 = (region.left.toLong() * GRID / frameWidth).toInt().coerceIn(0, GRID - 1)
-            val c1 = (region.right.toLong() * GRID / frameWidth).toInt().coerceIn(0, GRID)
-            val r0 = (region.top.toLong() * GRID / frameHeight).toInt().coerceIn(0, GRID - 1)
-            val r1 = (region.bottom.toLong() * GRID / frameHeight).toInt().coerceIn(0, GRID)
-            for (row in r0 until r1.coerceAtLeast(r0 + 1)) {
-                for (col in c0 until c1.coerceAtLeast(c0 + 1)) {
-                    covered[row * GRID + col] = true
-                }
+        val difference = difference(previous, current)
+        if (difference.changedRatio < MIN_CHANGED_RATIO ||
+            difference.meanDelta < MIN_MEAN_DELTA
+        ) {
+            candidate = null
+            baseline = current
+            return false
+        }
+
+        val pending = candidate
+        if (pending != null && difference(pending, current).let {
+                it.changedRatio <= MAX_CANDIDATE_CHANGED_RATIO &&
+                    it.meanDelta <= MAX_CANDIDATE_MEAN_DELTA
             }
+        ) {
+            baseline = current
+            candidate = null
+            return true
         }
-        return covered
+        candidate = current
+        return false
     }
 
     fun reset() {
-        lastCovered = null
-        lastRegionCount = 0
+        baseline = null
+        candidate = null
+    }
+
+    private fun signature(frame: LumaFrame): Signature {
+        val cells = ByteArray(GRID_SIZE * GRID_SIZE * 2)
+        for (cellY in 0 until GRID_SIZE) {
+            val top = cellY * frame.height / GRID_SIZE
+            val bottom = ((cellY + 1) * frame.height / GRID_SIZE).coerceAtLeast(top + 1)
+            for (cellX in 0 until GRID_SIZE) {
+                val left = cellX * frame.width / GRID_SIZE
+                val right = ((cellX + 1) * frame.width / GRID_SIZE).coerceAtLeast(left + 1)
+                var sum = 0
+                var sumSquares = 0L
+                var count = 0
+                for (y in top until minOf(bottom, frame.height)) {
+                    for (x in left until minOf(right, frame.width)) {
+                        val value = frame.lumaAt(x, y)
+                        sum += value
+                        sumSquares += value.toLong() * value
+                        count++
+                    }
+                }
+                val safeCount = count.coerceAtLeast(1)
+                val mean = sum / safeCount
+                val variance = (sumSquares / safeCount - mean.toLong() * mean).coerceAtLeast(0L)
+                val index = (cellY * GRID_SIZE + cellX) * 2
+                cells[index] = mean.toByte()
+                cells[index + 1] = kotlin.math.sqrt(variance.toDouble()).toInt().toByte()
+            }
+        }
+        return Signature(frame.sourceWidth, frame.sourceHeight, cells)
+    }
+
+    private data class Difference(val changedRatio: Float, val meanDelta: Float)
+
+    private fun difference(a: Signature, b: Signature): Difference {
+        var changed = 0
+        var totalDelta = 0
+        val cellCount = a.cells.size / 2
+        for (cell in 0 until cellCount) {
+            val index = cell * 2
+            val luminanceDelta = kotlin.math.abs(
+                (a.cells[index].toInt() and 0xFF) - (b.cells[index].toInt() and 0xFF),
+            )
+            val contrastDelta = kotlin.math.abs(
+                (a.cells[index + 1].toInt() and 0xFF) - (b.cells[index + 1].toInt() and 0xFF),
+            )
+            val delta = maxOf(luminanceDelta, contrastDelta)
+            if (delta >= CELL_DELTA_THRESHOLD) changed++
+            totalDelta += delta
+        }
+        return Difference(
+            changedRatio = changed.toFloat() / cellCount,
+            meanDelta = totalDelta.toFloat() / cellCount,
+        )
+    }
+
+    private companion object {
+        const val GRID_SIZE = 16
+        const val CELL_DELTA_THRESHOLD = 18
+        const val MIN_CHANGED_RATIO = 0.62f
+        const val MIN_MEAN_DELTA = 28f
+        const val MAX_CANDIDATE_CHANGED_RATIO = 0.04f
+        const val MAX_CANDIDATE_MEAN_DELTA = 6f
     }
 }

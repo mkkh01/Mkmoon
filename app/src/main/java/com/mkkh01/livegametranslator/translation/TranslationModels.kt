@@ -6,6 +6,15 @@ data class TranslationRequest(
     val sourceLanguage: String,
     val targetLanguage: String,
     val context: List<String> = emptyList(),
+    val identity: TranslationRequestIdentity? = null,
+)
+
+data class TranslationRequestIdentity(
+    val sessionId: String,
+    val sceneGeneration: Long,
+    val groupId: Long,
+    val sourceText: String,
+    val revision: Long,
 )
 
 data class TranslationResult(

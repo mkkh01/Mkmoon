@@ -31,11 +31,7 @@ data class TranslatorSettings(
     val engine: TranslationEngineType = TranslationEngineType.ON_DEVICE,
     val remoteUrl: String = "",
     val remoteApiKey: String = "",
-    /**
-     * Heaviest but most compatible mode for games: fewer analyses, no per-region OCR, smaller
-     * capture, one translation at a time. Turned on by the user when a game makes the phone
-     * struggle (or makes the system kill the capture service).
-     */
+    /** Enables bounded translation concurrency and less frequent full-page scans for games. */
     val gameMode: Boolean = false,
     val diagnosticsLogging: Boolean = false,
     val showOverlay: Boolean = true,
@@ -43,7 +39,6 @@ data class TranslatorSettings(
     /** Battery saver caps the analysis rate instead of changing the pipeline. */
     val effectiveAnalysisFps: Int
         get() = when {
-            gameMode -> minOf(analysisFps, 2)
             batterySaver -> minOf(analysisFps, 2)
             else -> analysisFps
         }
@@ -52,7 +47,7 @@ data class TranslatorSettings(
         get() = (1000L / effectiveAnalysisFps.coerceIn(MIN_FPS, MAX_FPS)).coerceAtLeast(120L)
 
     val effectiveCaptureScale: Int
-        get() = if (batterySaver || gameMode) maxOf(captureScale, 2) else captureScale
+        get() = if (batterySaver) maxOf(captureScale, 2) else captureScale
 
     fun backgroundColorArgb(): Int {
         val alpha = (backgroundAlpha.coerceIn(0f, 1f) * 255).toInt()

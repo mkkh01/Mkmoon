@@ -9,6 +9,7 @@ enum class TranslationState { PENDING, READY, FAILED }
 /** A text region followed across frames. [revision] increments whenever the text changes. */
 data class TrackedRegion(
     val id: Long,
+    val sceneGeneration: Long,
     val box: Box,
     val sourceText: String,
     val revision: Long,
@@ -89,11 +90,15 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
 
     private val tracks = LinkedHashMap<Long, TrackedRegion>()
     private var nextId = 1L
+    @Volatile
+    var sceneGeneration: Long = 0L
+        private set
 
     /**
      * @param urgent true right after a new scene appeared (page turn, zoom, another app): new
      * regions are translated immediately instead of waiting to be observed twice.
      */
+    @Synchronized
     fun update(observations: List<OcrTextBlock>, nowMs: Long, urgent: Boolean = false): TrackerUpdate {
         val usable = observations
             .mapNotNull { block ->
@@ -206,6 +211,7 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
             val id = nextId++
             tracks[id] = TrackedRegion(
                 id = id,
+                sceneGeneration = sceneGeneration,
                 box = block.box,
                 sourceText = block.text,
                 revision = 1L,
@@ -290,6 +296,7 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
     }
 
     /** Marks that a translation request has been dispatched for [revision]. */
+    @Synchronized
     fun markRequested(trackId: Long, revision: Long) {
         val track = tracks[trackId] ?: return
         if (track.revision != revision) return
@@ -300,8 +307,17 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
      * Applies a translation result. Returns [ApplyOutcome.STALE] when the text changed while the
      * request was in flight, so the overlay can never show an outdated translation.
      */
-    fun applyTranslation(trackId: Long, revision: Long, translated: String): ApplyOutcome {
+    @Synchronized
+    fun applyTranslation(
+        trackId: Long,
+        revision: Long,
+        translated: String,
+        expectedSceneGeneration: Long? = null,
+    ): ApplyOutcome {
         val track = tracks[trackId] ?: return ApplyOutcome.UNKNOWN
+        if (expectedSceneGeneration != null &&
+            (track.sceneGeneration != expectedSceneGeneration || sceneGeneration != expectedSceneGeneration)
+        ) return ApplyOutcome.STALE
         if (track.revision != revision) return ApplyOutcome.STALE
         val text = translated.trim()
         if (text.isEmpty()) return ApplyOutcome.STALE
@@ -313,6 +329,7 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
         return ApplyOutcome.APPLIED
     }
 
+    @Synchronized
     fun failTranslation(trackId: Long, revision: Long, nowMs: Long) {
         val track = tracks[trackId] ?: return
         if (track.revision != revision) return
@@ -322,13 +339,16 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
         )
     }
 
+    @Synchronized
     fun snapshot(): List<TrackedRegion> = tracks.values.toList()
 
+    @Synchronized
     fun track(trackId: Long): TrackedRegion? = tracks[trackId]
 
+    @Synchronized
     fun clear() {
         tracks.clear()
-        nextId = 1L
+        sceneGeneration++
     }
 
     private companion object {

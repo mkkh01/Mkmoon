@@ -7,6 +7,14 @@ package com.mkkh01.livegametranslator.ocr
 object TextNormalizer {
 
     private val whitespace = Regex("\\s+")
+    private val repeatedPunctuation = Regex("[^\\p{L}\\p{N}\\s]{3,}")
+    private val usefulShortLabels = setOf(
+        "ok", "hp", "lv", "xp", "mp", "ap", "sp", "cp", "go", "no", "yes",
+        "in", "on", "to", "of", "is", "it", "we", "he", "up", "at", "by",
+        "do", "me", "my", "us", "vs", "if", "or", "am", "an", "be",
+        "لا", "من", "في", "ما", "هو", "هي", "يا", "مع",
+    )
+    private val labelWithCounter = Regex("^(hp|lv|xp|mp|ap|sp|cp)\\s*[:.]?\\s*\\d{1,5}$")
 
     /** Collapses whitespace, strips control characters and trims. */
     fun normalize(raw: String): String {
@@ -43,8 +51,19 @@ object TextNormalizer {
     fun isTranslatable(text: String, minLetters: Int = 3): Boolean {
         val normalized = normalize(text)
         if (normalized.isEmpty()) return false
-        if (letterCount(normalized) < minLetters) return false
-        return true
+        val letters = letterCount(normalized)
+        if (letters == 0) return false
+
+        val compact = normalized.lowercase()
+        if (compact in usefulShortLabels || labelWithCounter.matches(compact)) return true
+        if (letters < maxOf(minLetters, 3)) return false
+
+        val alphanumeric = normalized.count { it.isLetterOrDigit() }
+        val letterRatio = letters.toFloat() / normalized.length
+        val digitRatio = normalized.count { it.isDigit() }.toFloat() / normalized.length
+        val hasRepeatedPunctuation = repeatedPunctuation.containsMatchIn(normalized)
+        return alphanumeric >= 3 && letterRatio >= 0.35f && digitRatio <= 0.55f &&
+            !hasRepeatedPunctuation
     }
 
     /** 1.0 = identical, 0.0 = completely different. Levenshtein based ratio. */

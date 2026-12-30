@@ -173,6 +173,27 @@ class TextRegionTrackerTest {
     }
 
     @Test
+    fun `clearing a scene never reuses a track id or accepts its old generation`() {
+        val tracker = TextRegionTracker()
+        val oldTrack = tracker.update(listOf(block("Old page text")), nowMs = 1_000).active.single()
+        tracker.clear()
+        val newTrack = tracker.update(listOf(block("New page text")), nowMs = 2_000).active.single()
+
+        assertTrue(newTrack.id != oldTrack.id)
+        assertTrue(newTrack.sceneGeneration > oldTrack.sceneGeneration)
+        assertEquals(
+            ApplyOutcome.STALE,
+            tracker.applyTranslation(
+                newTrack.id,
+                newTrack.revision,
+                "stale translation",
+                expectedSceneGeneration = oldTrack.sceneGeneration,
+            ),
+        )
+        assertNull(tracker.track(newTrack.id)?.translatedText)
+    }
+
+    @Test
     fun `the same text read twice in the same spot is not translated twice`() {
         val tracker = TextRegionTracker()
         val original = block("Speed Control Method", Box(100, 800, 900, 860))

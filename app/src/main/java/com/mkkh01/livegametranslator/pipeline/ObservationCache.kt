@@ -1,32 +1,57 @@
 package com.mkkh01.livegametranslator.pipeline
 
+import com.mkkh01.livegametranslator.core.model.Box
 import com.mkkh01.livegametranslator.core.model.OcrTextBlock
 
 /**
- * Keeps the last OCR result so the text tracker can be updated on *every* frame, including
- * frames where nothing changed on screen.
- *
- * Why this exists: a static dialogue box (or a PDF page that is not scrolling) never produces
- * "changed regions", so no new OCR runs. Without re-feeding the last known blocks, the tracker
- * would never reach its stability threshold and nothing would ever be translated.
- *
- * Rules:
- *  - a frame with changed regions always replaces the cache (even with an empty result, so that
- *    text that disappeared stops being reported as visible),
- *  - a frame without changed regions re-uses the cache.
+ * Retains the most recent successful OCR observations. Full scans replace all observations;
+ * partial scans replace only observations intersecting the scanned areas; failures preserve the
+ * last known-good result.
  */
 class ObservationCache {
 
     private var last: List<OcrTextBlock> = emptyList()
 
-    fun onAnalyzed(regionsChanged: Boolean, blocks: List<OcrTextBlock>): List<OcrTextBlock> {
-        if (regionsChanged) last = blocks
+    private var lastFailure: OcrScanResult.Failure? = null
+
+    fun apply(result: OcrScanResult): List<OcrTextBlock> {
+        when (result) {
+            is OcrScanResult.FullSuccess -> {
+                last = result.blocks
+                lastFailure = null
+            }
+            is OcrScanResult.PartialSuccess -> {
+                val scanned = result.regions
+                if (scanned.isNotEmpty()) {
+                    last = last.filterNot { existing ->
+                        scanned.any { region -> existing.box.intersects(region) }
+                    } + result.blocks
+                }
+                lastFailure = null
+            }
+            is OcrScanResult.Failure -> lastFailure = result
+        }
         return last
     }
 
+    fun snapshot(): List<OcrTextBlock> = last
+
     fun clear() {
         last = emptyList()
+        lastFailure = null
     }
 
     val size: Int get() = last.size
+    val failure: OcrScanResult.Failure? get() = lastFailure
+}
+
+sealed interface OcrScanResult {
+    data class FullSuccess(val blocks: List<OcrTextBlock>) : OcrScanResult
+    data class PartialSuccess(
+        val regions: List<Box>,
+        val blocks: List<OcrTextBlock>,
+    ) : OcrScanResult
+    data class Failure(val mode: Mode, val reason: String) : OcrScanResult
+
+    enum class Mode { FULL, PARTIAL }
 }
