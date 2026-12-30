@@ -77,6 +77,7 @@ class ScreenCaptureService : Service() {
     private var lastFrameDeliveredAtMs = 0L
     private var watchdogRecreates = 0
     private var forcedExtraScale = 0
+    private var reauthState = false
     private var overloadSinceMs = 0L
 
     /**
@@ -95,13 +96,23 @@ class ScreenCaptureService : Service() {
                 watchdogRecreates++
                 IncidentLog.record("WATCHDOG", "no frames for ${now - lastFrameDeliveredAtMs} ms (attempt $watchdogRecreates)")
                 if (watchdogRecreates <= MAX_WATCHDOG_RECREATES) {
-                    runCatching { recreateCapture() }
-                    lastFrameDeliveredAtMs = now
+                    try {
+                        recreateCapture()
+                        watchdogRecreates = 0
+                    } catch (error: Throwable) {
+                        watchdogRecreates++
+                        IncidentLog.record("WATCHDOG", "recreate failed: ${error.javaClass.simpleName}")
+                        if (CaptureRecovery.decide(error, watchdogRecreates) == CaptureRecovery.Decision.REAUTH) {
+                            enterReauthState()
+                            return
+                        }
+                    }
                 } else {
                     IncidentLog.record("WATCHDOG", "giving up: capture keeps dying (secure content or OEM block)")
-                    stopSession(reason = SessionError.UNKNOWN)
+                    enterReauthState()
                     return
                 }
+                lastFrameDeliveredAtMs = now
             }
             val governor = container.loadGovernor
             if (governor.recommendedIntervalMs() >= OVERLOAD_INTERVAL_MS) {
@@ -110,7 +121,11 @@ class ScreenCaptureService : Service() {
                     forcedExtraScale++
                     overloadSinceMs = now
                     IncidentLog.record("WATCHDOG", "device is overloaded: lowering capture resolution (extra scale $forcedExtraScale)")
-                    runCatching { recreateCapture() }
+                    try {
+                        recreateCapture()
+                    } catch (error: Throwable) {
+                        IncidentLog.record("WATCHDOG", "downscale recreate failed: ${error.javaClass.simpleName}")
+                    }
                 }
             } else {
                 overloadSinceMs = 0L
@@ -171,7 +186,11 @@ class ScreenCaptureService : Service() {
                 recreateCapture()
             } catch (error: Throwable) {
                 IncidentLog.record("CONFIG", "recreate failed", error)
-                container.diagnostics.onError("تعذر إعادة ضبط الالتقاط بعد تدوير الشاشة")
+                if (CaptureRecovery.decide(error, watchdogRecreates + 1) == CaptureRecovery.Decision.REAUTH) {
+                    enterReauthState()
+                } else {
+                    container.diagnostics.onError("تعذر إعادة ضبط الالتقاط بعد تدوير الشاشة")
+                }
             }
         }
     }
@@ -244,11 +263,10 @@ class ScreenCaptureService : Service() {
                         "PROJECTION",
                         "stopped by the system while ${if (paused) "paused" else "running"}",
                     )
-                    container.captureController.onCaptureFailed(
-                        SessionError.PROJECTION_STOPPED_BY_SYSTEM,
-                        getString(R.string.error_projection_stopped),
-                    )
-                    stopSession(reason = SessionError.PROJECTION_STOPPED_BY_SYSTEM)
+                    // The system revoked this capture: the in-process projection can never be
+                    // revived (Android 14 throws SecurityException on a second getMediaProjection
+                    // with the same result data). Stop retrying and ask for fresh consent.
+                    enterReauthState()
                 }
             }
         }
@@ -270,10 +288,30 @@ class ScreenCaptureService : Service() {
         watchdogRecreates = 0
         forcedExtraScale = 0
         overloadSinceMs = 0L
+        reauthState = false
         mainHandler.removeCallbacks(watchdog)
         mainHandler.postDelayed(watchdog, WATCHDOG_PERIOD_MS)
         container.captureController.onServiceState(SessionStatus.RUNNING)
         container.diagnostics.setSessionStatus(SessionStatus.RUNNING)
+        updateNotification()
+    }
+
+    /**
+     * The system revoked capture. Release the dead projection but keep the foreground service and
+     * the notification alive with a one-tap "re-grant" action, so the user can restore the session
+     * without starting over from the home screen.
+     */
+    private fun enterReauthState() {
+        if (reauthState || stopping) return
+        reauthState = true
+        mainHandler.removeCallbacks(watchdog)
+        releaseEverything()
+        container.captureController.onCaptureFailed(
+            SessionError.PROJECTION_REAUTH_REQUIRED,
+            getString(R.string.error_reauth_required),
+        )
+        container.diagnostics.setSessionStatus(SessionStatus.ERROR)
+        container.diagnostics.onError("capture revoked by system: re-grant required")
         updateNotification()
     }
 
@@ -292,6 +330,7 @@ class ScreenCaptureService : Service() {
         container.diagnostics.setSessionStatus(
             if (reason == null) SessionStatus.IDLE else SessionStatus.ERROR,
         )
+        reauthState = false
         if (foregroundStarted) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -437,14 +476,22 @@ class ScreenCaptureService : Service() {
     private fun updateNotification() {
         if (!foregroundStarted) return
         val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification())
+        manager.notify(NOTIFICATION_ID, buildNotification(reauth = reauthState))
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(reauth: Boolean = false): Notification {
         val openApp = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val reauthAction = PendingIntent.getActivity(
+            this,
+            3,
+            Intent(this, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_REAUTH)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val pauseAction = PendingIntent.getService(
@@ -459,8 +506,12 @@ class ScreenCaptureService : Service() {
             stopIntent(this),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val text = if (paused) getString(R.string.notif_paused_text) else getString(R.string.notif_running_text)
-        return NotificationCompat.Builder(this, CHANNEL_SESSION)
+        val text = when {
+            reauth -> getString(R.string.notif_reauth_text)
+            paused -> getString(R.string.notif_paused_text)
+            else -> getString(R.string.notif_running_text)
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_SESSION)
             .setSmallIcon(R.drawable.ic_stat_translate)
             .setContentTitle(getString(R.string.notif_running_title))
             .setContentText(text)
@@ -475,7 +526,14 @@ class ScreenCaptureService : Service() {
                 pauseAction,
             )
             .addAction(0, getString(R.string.stop_session), stopAction)
-            .build()
+        if (reauth) {
+            builder.addAction(
+                0,
+                getString(R.string.action_reauth_capture),
+                reauthAction,
+            )
+        }
+        return builder.build()
     }
 
     private fun createNotificationChannel() {

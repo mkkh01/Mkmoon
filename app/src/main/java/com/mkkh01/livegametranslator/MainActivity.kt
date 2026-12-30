@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
 
+
     private val container: AppContainer
         get() = (application as TranslatorApplication).container
 
@@ -74,6 +75,11 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS, false) == true) {
             openSettingsRequest.value = true
         }
+        // The system revoked the capture and the service asks for fresh consent: show the
+        // system dialog again instead of dropping the user on the home screen.
+        if (intent?.action == ACTION_REAUTH) {
+            requestScreenCapture()
+        }
     }
 
     private fun requestScreenCapture() {
@@ -83,6 +89,9 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_SETTINGS = "extra_open_settings"
+   
+        /** Posted by the foreground notification when the system revoked the capture session. */
+        const val ACTION_REAUTH = "com.mkkh01.livegametranslator.action.REAUTH"
     }
 }
 

@@ -117,6 +117,9 @@
     <string name="error_overlay_permission">يجب منح إذن الظهور فوق التطبيقات أولًا.</string>
     <string name="error_capture_denied">تم رفض إذن التقاط الشاشة.</string>
     <string name="error_projection_stopped">أوقف النظام جلسة التقاط الشاشة.</string>
+    <string name="error_reauth_required">أوقف النظام جلسة الالتقاط ولا يمكن استعادتها تلقائيًا — اضغط «إعادة الموافقة على الالتقاط» لبدء جلسة جديدة.</string>
+    <string name="notif_reauth_text">أوقف النظام جلسة الالتقاط. اضغط لإعادة الموافقة.</string>
+    <string name="action_reauth_capture">إعادة الموافقة على الالتقاط</string>
     <string name="error_ocr">تعذر تشغيل محرك استخراج النصوص.</string>
     <string name="error_translation">تعذرت الترجمة. تحقق من إعدادات المحرك.</string>
     <string name="error_no_text">لم يُعثر على نص قابل للترجمة.</string>

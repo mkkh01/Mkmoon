@@ -65,6 +65,7 @@ class TranslationPipeline(
 ) {
     private val tracker = TextRegionTracker()
     private val changeDetector = ChangeDetector()
+    private val sceneDetector = SceneChangeDetector()
     private val observationCache = ObservationCache()
     private val frames = Channel<FrameSnapshot>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val translationSemaphore = Semaphore(MAX_CONCURRENT_TRANSLATIONS)
@@ -110,6 +111,7 @@ class TranslationPipeline(
     fun pause() {
         paused = true
         tracker.clear()
+        sceneDetector.reset()
         changeDetector.reset()
         observationCache.clear()
         scanScheduler.reset()
@@ -127,6 +129,7 @@ class TranslationPipeline(
         worker?.cancel()
         worker = null
         paused = false
+        sceneDetector.reset()
         while (true) {
             val pending = frames.tryReceive().getOrNull() ?: break
             if (!pending.bitmap.isRecycled) pending.bitmap.recycle()
@@ -252,7 +255,7 @@ class TranslationPipeline(
         applyModeSwitch(currentSettings)
         // Page turn / zoom / other app: the old translations are worthless, drop them at once and
         // re-read the screen immediately instead of waiting for the next scheduled pass.
-        val newScene = SceneChangeDetector.isNewScene(regions, width, height)
+        val newScene = sceneDetector.isNewScene(regions, width, height)
         if (newScene) {
             diagnostics.onSceneChange()
             tracker.clear()
