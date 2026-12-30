@@ -195,7 +195,7 @@ class TranslationPipeline(
                 translationRepository.prepare(current.sourceLanguage, current.targetLanguage)
                 val warmUpSource = if (current.sourceLanguage == Languages.AUTO) "en" else current.sourceLanguage
                 if (!sameLanguage(warmUpSource, current.targetLanguage)) {
-                    runCatching {
+                    try {
                         translationRepository.translate(
                             TranslationRequest(
                                 text = WARM_UP_SENTENCE,
@@ -203,8 +203,14 @@ class TranslationPipeline(
                                 targetLanguage = current.targetLanguage,
                             ),
                         )
-                    }.onFailure { failure = it.message }
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (error: Throwable) {
+                        failure = error.message
+                    }
                 }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
             } catch (error: Throwable) {
                 failure = error.message
                 diagnostics.log("model preparation failed: ${error.message}")
@@ -212,10 +218,12 @@ class TranslationPipeline(
                 // Even on failure the pipeline must start requesting translations: the engine then
                 // reports the real error (no network, unsupported pair) to the user instead of the
                 // app silently showing nothing.
-                modelsReady = true
-                diagnostics.onModelsReady()
-                if (failure != null) {
-                    diagnostics.onTranslationFailure(failure ?: "MODEL_PREPARE_FAILED")
+                if (sessionJob.isActive) {
+                    modelsReady = true
+                    diagnostics.onModelsReady()
+                    if (failure != null) {
+                        diagnostics.onTranslationFailure(failure ?: "MODEL_PREPARE_FAILED")
+                    }
                 }
             }
         }
@@ -394,8 +402,14 @@ class TranslationPipeline(
                 source
             } else {
                 languageCache[block.text] ?: run {
-                    val detected = runCatching { languageDetector.detect(block.text) }.getOrNull()
-                        ?: Languages.guessFromScript(block.text)
+                    val detected = try {
+                        languageDetector.detect(block.text)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (error: Exception) {
+                        diagnostics.log("source language detection failed: ${error.javaClass.simpleName}")
+                        null
+                    } ?: Languages.guessFromScript(block.text)
                     if (languageCache.size > MAX_LANGUAGE_CACHE) languageCache.clear()
                     languageCache[block.text] = detected
                     detected
