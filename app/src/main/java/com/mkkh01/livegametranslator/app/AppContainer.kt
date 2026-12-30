@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.widget.Toast
 import com.mkkh01.livegametranslator.MainActivity
 import com.mkkh01.livegametranslator.capture.ScreenCaptureController
+import com.mkkh01.livegametranslator.BuildConfig
 import com.mkkh01.livegametranslator.core.model.SessionStatus
 import com.mkkh01.livegametranslator.data.DiagnosticsRepository
 import com.mkkh01.livegametranslator.data.SettingsDataStore
@@ -203,14 +204,35 @@ class AppContainer(private val context: Context) {
             appendLine("scan: ${current.effectiveCaptureScale} capture scale, ${current.effectiveAnalysisFps} fps")
             appendLine("frames captured=${diagnostics.framesCaptured} analyzed=${diagnostics.framesAnalyzed} skipped=${diagnostics.framesSkipped}")
             appendLine("ocr avg=${diagnostics.ocrAverageMs}ms fullScans=${diagnostics.fullScans} scans=${diagnostics.lastScanMode} scenes=${diagnostics.sceneChanges}")
-            appendLine("texts=${diagnostics.textsDetected} requests=${diagnostics.translationsRequested} applied=${diagnostics.translationsApplied} failed=${diagnostics.translationFailures}")
+            appendLine("texts=${diagnostics.textsDetected} requests=${diagnostics.translationsRequested} applied=${diagnostics.translationsApplied} failed=${diagnostics.translationFailures} stale=${diagnostics.staleResultsDropped}")
             appendLine("pacing=${diagnostics.pacingIntervalMs}ms modelsReady=${diagnostics.modelsReady}")
             appendLine("lastError=${diagnostics.lastError}")
-            appendLine("lastTranslationError=${diagnostics.lastTranslationError}")
+            appendLine("lastTranslationError=${diagnostics.lastTranslationError} len=${diagnostics.lastTranslationTextLength} hash=${diagnostics.lastTranslationTextHash}")
             appendLine("lastOcrPreview=${diagnostics.lastOcrPreview}")
             appendLine("--- incidents ---")
             if (incidents.isEmpty()) appendLine("(none)") else incidents.forEach { appendLine(it) }
+            appendLine("--- system log (last 150 lines) ---")
+            com.mkkh01.livegametranslator.core.logging.SystemLog.tail(150).forEach { appendLine(it) }
+            appendLine("--- full log file ---")
+            appendLine(com.mkkh01.livegametranslator.core.logging.SystemLog.filePath(context) ?: "(in-memory only)")
         }
+    }
+
+    /** Copies the full in-memory system log (last 2000 lines) to the clipboard. */
+    fun copyFullLogs() {
+        val lines = com.mkkh01.livegametranslator.core.logging.SystemLog.all()
+        val report = buildString {
+            appendLine("=== Live Game Translator — السجلات الكاملة ===")
+            appendLine("app: ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})")
+            lines.forEach { appendLine(it) }
+        }
+        mainHandler.post {
+            runCatching {
+                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("LGT logs", report))
+            }
+        }
+        diagnostics.onIncident("تم نسخ السجلات الكاملة إلى الحافظة")
     }
 
     fun copyBugReport() {

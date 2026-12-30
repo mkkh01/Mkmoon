@@ -24,6 +24,8 @@ class DiagnosticsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun clearEvents() = container.diagnostics.clearEvents()
 
+    fun copyFullLogs() = container.copyFullLogs()
+
     fun copyBugReport() = container.copyBugReport()
 
     fun resetCounters() = container.diagnostics.resetCounters()

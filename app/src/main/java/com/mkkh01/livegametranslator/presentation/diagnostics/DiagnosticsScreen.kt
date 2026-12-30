@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -129,6 +130,9 @@ fun DiagnosticsScreen(viewModel: DiagnosticsViewModel, onBack: () -> Unit) {
                     }
                     OutlinedButton(onClick = viewModel::copyBugReport) {
                     Text("نسخ تقرير المشكلة (أرسله للمطوّر)")
+                }
+                OutlinedButton(onClick = viewModel::copyFullLogs) {
+                    Text(stringResource(R.string.copy_full_logs))
                 }
                 OutlinedButton(onClick = viewModel::clearEvents) {
                         Text(stringResource(R.string.diag_clear))

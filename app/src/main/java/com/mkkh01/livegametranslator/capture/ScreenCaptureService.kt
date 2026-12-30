@@ -27,6 +27,7 @@ import com.mkkh01.livegametranslator.MainActivity
 import com.mkkh01.livegametranslator.R
 import com.mkkh01.livegametranslator.app.AppContainer
 import com.mkkh01.livegametranslator.app.TranslatorApplication
+import com.mkkh01.livegametranslator.core.logging.SystemLog
 import com.mkkh01.livegametranslator.core.model.SessionError
 import com.mkkh01.livegametranslator.core.model.SessionStatus
 import com.mkkh01.livegametranslator.pipeline.FrameSnapshot
@@ -96,19 +97,24 @@ class ScreenCaptureService : Service() {
                 watchdogRecreates++
                 IncidentLog.record("WATCHDOG", "no frames for ${now - lastFrameDeliveredAtMs} ms (attempt $watchdogRecreates)")
                 if (watchdogRecreates <= MAX_WATCHDOG_RECREATES) {
+                    SystemLog.w(SystemLog.TAG_WATCHDOG, "no frames for ${now - lastFrameDeliveredAtMs} ms, attempt $watchdogRecreates")
                     try {
                         recreateCapture()
                         watchdogRecreates = 0
+                        SystemLog.i(SystemLog.TAG_WATCHDOG, "capture rebuilt successfully")
                     } catch (error: Throwable) {
                         watchdogRecreates++
                         IncidentLog.record("WATCHDOG", "recreate failed: ${error.javaClass.simpleName}")
+                        SystemLog.e(SystemLog.TAG_WATCHDOG, "recreate failed: ${error.javaClass.simpleName}", error)
                         if (CaptureRecovery.decide(error, watchdogRecreates) == CaptureRecovery.Decision.REAUTH) {
+                            SystemLog.e(SystemLog.TAG_CAPTURE, "giving up on rebuild, switching to re-grant flow")
                             enterReauthState()
                             return
                         }
                     }
                 } else {
                     IncidentLog.record("WATCHDOG", "giving up: capture keeps dying (secure content or OEM block)")
+                    SystemLog.e(SystemLog.TAG_CAPTURE, "watchdog gave up after $watchdogRecreates rebuilds, switching to re-grant flow")
                     enterReauthState()
                     return
                 }
@@ -121,6 +127,7 @@ class ScreenCaptureService : Service() {
                     forcedExtraScale++
                     overloadSinceMs = now
                     IncidentLog.record("WATCHDOG", "device is overloaded: lowering capture resolution (extra scale $forcedExtraScale)")
+                    SystemLog.w(SystemLog.TAG_GOVERNOR, "overloaded for ${now - overloadSinceMs} ms, lowering capture scale to $forcedExtraScale")
                     try {
                         recreateCapture()
                     } catch (error: Throwable) {
@@ -186,6 +193,7 @@ class ScreenCaptureService : Service() {
                 recreateCapture()
             } catch (error: Throwable) {
                 IncidentLog.record("CONFIG", "recreate failed", error)
+                SystemLog.e(SystemLog.TAG_CAPTURE, "configuration-change recreate failed: ${error.javaClass.simpleName}", error)
                 if (CaptureRecovery.decide(error, watchdogRecreates + 1) == CaptureRecovery.Decision.REAUTH) {
                     enterReauthState()
                 } else {
@@ -254,11 +262,13 @@ class ScreenCaptureService : Service() {
         }
 
         projection = mediaProjection
+        SystemLog.i(SystemLog.TAG_SESSION, "session started resultCode=$resultCode engine=${container.settingsState.value.engine}")
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
                 mainHandler.post {
                     if (stopping) return@post
                     Logx.w("projection stopped by system")
+                    SystemLog.e(SystemLog.TAG_CAPTURE, "projection stopped by system (paused=$paused)")
                     IncidentLog.record(
                         "PROJECTION",
                         "stopped by the system while ${if (paused) "paused" else "running"}",
@@ -305,6 +315,7 @@ class ScreenCaptureService : Service() {
     private fun enterReauthState() {
         if (reauthState || stopping) return
         reauthState = true
+        SystemLog.e(SystemLog.TAG_CAPTURE, "entering re-grant state: system revoked the capture, fresh consent required")
         mainHandler.removeCallbacks(watchdog)
         releaseEverything()
         container.captureController.onCaptureFailed(
@@ -317,6 +328,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun stopSession(reason: SessionError?) {
+        SystemLog.i(SystemLog.TAG_SESSION, "session stopping reason=$reason")
         if (stopping) return
         stopping = true
         releaseEverything()
@@ -401,6 +413,7 @@ class ScreenCaptureService : Service() {
             mainHandler,
         )
         Logx.i("capture started ${captureWidth}x$captureHeight (screen ${w}x$h)")
+        SystemLog.i(SystemLog.TAG_CAPTURE, "virtual display created ${captureWidth}x$captureHeight scale=$scale extra=$forcedExtraScale")
     }
 
     private fun recreateCapture() {

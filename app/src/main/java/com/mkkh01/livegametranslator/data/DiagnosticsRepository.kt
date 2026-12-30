@@ -27,6 +27,10 @@ data class DiagnosticsSnapshot(
     val translationsRequested: Long = 0,
     val pendingTranslationTracks: Long = 0,
     val lastTranslationError: String? = null,
+    /** Length of the source text that failed last, if any (no content is kept). */
+    val lastTranslationTextLength: Long? = null,
+    /** Hash of the source text that failed last, if any (for correlation in logs). */
+    val lastTranslationTextHash: Int? = null,
     /** How many whole-screen OCR passes ran (the pass that guarantees static pages are read). */
     val fullScans: Long = 0,
     /** Page turns / zooms / app switches detected (each one clears and re-translates the screen). */
@@ -163,15 +167,21 @@ class DiagnosticsRepository(
         _snapshot.update { it.copy(translationsApplied = it.translationsApplied + 1) }
     }
 
-    fun onTranslationFailure(reason: String) {
+    fun onTranslationFailure(
+        reason: String,
+        textLength: Long = 0,
+        textHash: Int = 0,
+    ) {
         _snapshot.update {
             it.copy(
                 translationFailures = it.translationFailures + 1,
                 lastError = reason,
                 lastTranslationError = reason,
+                lastTranslationTextLength = textLength,
+                lastTranslationTextHash = textHash,
             )
         }
-        log("translation failed: $reason")
+        log("translation failed: $reason (len=$textLength)")
     }
 
     fun onError(message: String) {

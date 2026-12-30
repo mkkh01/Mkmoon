@@ -16,6 +16,7 @@ import com.mkkh01.livegametranslator.overlay.ScreenMapping
 import com.mkkh01.livegametranslator.overlay.TranslationOverlayManager
 import com.mkkh01.livegametranslator.translation.Languages
 import com.mkkh01.livegametranslator.translation.SourceLanguageDetector
+import com.mkkh01.livegametranslator.core.logging.SystemLog
 import com.mkkh01.livegametranslator.translation.TranslationException
 import com.mkkh01.livegametranslator.translation.TranslationRepository
 import com.mkkh01.livegametranslator.translation.TranslationRequest
@@ -256,7 +257,9 @@ class TranslationPipeline(
         // Page turn / zoom / other app: the old translations are worthless, drop them at once and
         // re-read the screen immediately instead of waiting for the next scheduled pass.
         val newScene = sceneDetector.isNewScene(regions, width, height)
+        SystemLog.i(SystemLog.TAG_SCENE, "scan regions=${regions.size} scene=$newScene")
         if (newScene) {
+            SystemLog.i(SystemLog.TAG_SCENE, "new scene: clearing translations and re-reading the screen")
             diagnostics.onSceneChange()
             tracker.clear()
             observationCache.clear()
@@ -378,7 +381,8 @@ class TranslationPipeline(
     private fun requestTranslation(track: TrackedRegion, currentSettings: TranslatorSettings) {
         val sourceLanguage = track.language ?: currentSettings.sourceLanguage
         if (sourceLanguage == Languages.AUTO) {
-            diagnostics.onTranslationFailure("SOURCE_LANGUAGE_UNRESOLVED")
+            SystemLog.w(SystemLog.TAG_TRANSLATE, "skipped: source language unresolved len=${track.sourceText.length}")
+            diagnostics.onTranslationFailure("SOURCE_LANGUAGE_UNRESOLVED", track.sourceText.length.toLong(), track.sourceText.hashCode())
             return
         }
         tracker.markRequested(track.id, track.revision)
@@ -400,15 +404,24 @@ class TranslationPipeline(
                             context = context,
                         ),
                     )
-                    Logx.d("translated '${track.sourceText.take(24)}' in ${System.currentTimeMillis() - startedAt} ms")
+                    SystemLog.i(
+                        SystemLog.TAG_TRANSLATE,
+                        "ok engine=${result.engineId} len=${track.sourceText.length} hash=${track.sourceText.hashCode()} in ${System.currentTimeMillis() - startedAt} ms",
+                    )
                     when (tracker.applyTranslation(track.id, track.revision, result.text)) {
                         ApplyOutcome.APPLIED -> {
                             diagnostics.onTranslationApplied()
                             renderOverlay(settings.value, force = true)
                         }
 
-                        ApplyOutcome.STALE, ApplyOutcome.UNKNOWN -> {
+                        ApplyOutcome.STALE -> {
                             diagnostics.onStaleDropped()
+                            SystemLog.i(SystemLog.TAG_TRANSLATE, "result dropped: STALE revision=${track.revision}")
+                        }
+
+                        ApplyOutcome.UNKNOWN -> {
+                            diagnostics.onStaleDropped()
+                            SystemLog.i(SystemLog.TAG_TRANSLATE, "result dropped: UNKNOWN track id=${track.id}")
                         }
                     }
                 } catch (cancellation: CancellationException) {
@@ -416,8 +429,13 @@ class TranslationPipeline(
                     // must not be reported to the user ("StandaloneCoroutine was cancelled").
                     throw cancellation
                 } catch (error: Throwable) {
-                    Logx.w("translation failed: ${error.message}")
-                    diagnostics.onTranslationFailure(error.message ?: "unknown")
+                    val reason = error.message ?: error.javaClass.simpleName
+                    SystemLog.e(
+                        SystemLog.TAG_TRANSLATE,
+                        "FAILED len=${track.sourceText.length} hash=${track.sourceText.hashCode()} rev=${track.revision} cause=${fullCauseChain(error)}",
+                        error,
+                    )
+                    diagnostics.onTranslationFailure(reason, track.sourceText.length.toLong(), track.sourceText.hashCode())
                     tracker.failTranslation(track.id, track.revision, System.currentTimeMillis())
                     onUserFacingError(getErrorMessage(error))
                 }
@@ -453,6 +471,17 @@ class TranslationPipeline(
     private fun getErrorMessage(error: Throwable): String = when (error) {
         is TranslationException -> error.message ?: error.code
         else -> error.message ?: "TRANSLATION_FAILED"
+    }
+
+    /** Full cause chain: ML Kit wraps native errors, and the innermost message is the useful one. */
+    private fun fullCauseChain(error: Throwable): String {
+        val parts = mutableListOf<String>()
+        var current: Throwable? = error
+        while (current != null && parts.size < 6) {
+            parts.add(current.javaClass.simpleName + ": " + (current.message ?: ""))
+            current = current.cause
+        }
+        return parts.joinToString(" | ")
     }
 
     private fun recycle(bitmap: Bitmap) {

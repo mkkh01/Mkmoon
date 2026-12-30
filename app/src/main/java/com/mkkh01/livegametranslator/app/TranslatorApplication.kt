@@ -12,6 +12,7 @@ class TranslatorApplication : Application() {
         super.onCreate()
         IncidentLog.init(this)
         installCrashHandler()
+        com.mkkh01.livegametranslator.core.logging.SystemLog.install(this)
         container = AppContainer(this)
     }
 
