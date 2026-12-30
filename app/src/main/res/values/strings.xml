@@ -122,6 +122,11 @@
     <string name="action_reauth_capture">إعادة الموافقة على الالتقاط</string>
     <string name="battery_opt_denied">ألغى التطبيق طلب إيقاف تحسين البطارية. لاستمرار الجلسة فوق الألعاب، سمح بذلك في «الإعدادات ← التطبيقات ← Live Game Translator ← البطارية».</string>
     <string name="copy_full_logs">نسخ السجلات الكاملة</string>
+    <string name="oem_guidance_title">للحفاظ على الجلسة فوق الألعاب (جهاز سامسونج)</string>
+    <string name="oem_guidance_1">• في «الإعدادات ← التطبيقات ← Live Game Translator ← البطارية»: اختر «عدم تحسين البطارية».</string>
+    <string name="oem_guidance_2">• أوقف «تعطيل التطبيقات» أو «نوم التطبيقات» لهذا التطبيق في إعدادات سامسونج.</string>
+    <string name="oem_guidance_3">• في «إدارة التشغيل الذاتي»: سمح بالتشغيل الذاتي لهذا التطبيق.</string>
+    <string name="oem_guidance_4">• إذا كانت اللعبة محمية (DRM/منع التصوير)، يمنعها النظام نصف التصوير — استخدم لعبة عادية أو حدد منطقة الترجمة يدويًا إذا توفرت.</string>
     <string name="error_ocr">تعذر تشغيل محرك استخراج النصوص.</string>
     <string name="error_translation">تعذرت الترجمة. تحقق من إعدادات المحرك.</string>
     <string name="error_no_text">لم يُعثر على نص قابل للترجمة.</string>

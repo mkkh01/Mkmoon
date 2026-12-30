@@ -233,6 +233,19 @@ private fun SelfTestCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = LgtMuted,
             )
+            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        stringResource(R.string.oem_guidance_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    textFor(R.string.oem_guidance_1)
+                    textFor(R.string.oem_guidance_2)
+                    textFor(R.string.oem_guidance_3)
+                    textFor(R.string.oem_guidance_4)
+                }
+            }
             Button(onClick = onRun, enabled = !selfTest.running) {
                 Text(if (selfTest.running) "جارٍ الاختبار…" else "تشغيل الاختبار")
             }
@@ -253,4 +266,14 @@ private fun SelfTestCard(
             }
         }
     }
+}
+
+
+@Composable
+private fun textFor(@androidx.annotation.StringRes res: Int) {
+    Text(
+        stringResource(res),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }

@@ -1,4 +1,4 @@
-# تقرير التسليم — Live Game Translator 1.0.12
+# تقرير التسليم — Live Game Translator 1.0.13
 
 تاريخ البناء: 2026-12-29 — بيئة البناء: Linux x86_64، JDK 21 (Temurin)، Gradle 8.14.9،
 AGP 8.13.2، Kotlin 2.2.21، Android SDK 36 / build-tools 36.0.0.
@@ -18,26 +18,26 @@ AGP 8.13.2، Kotlin 2.2.21، Android SDK 36 / build-tools 36.0.0.
 | طبقة Overlay فوق اللعبة | ✅ | `overlay/TranslationOverlayManager.kt` + `TranslationCanvasView.kt` |
 | منع الوميض/التكرار/النتائج القديمة | ✅ | `pipeline/TextRegionTracker.kt` (revision ids + grace) |
 | إعدادات اللغة والأداء والمظهر | ✅ | `presentation/settings/**` + DataStore |
-| اختبارات آلية | ✅ 102 اختبار وحدة (كلها ناجحة) | `app/src/test/**` |
+| اختبارات آلية | ✅ 108 اختبار وحدة (كلها ناجحة) | `app/src/test/**` |
 | اختبارات يدوية موثقة | ✅ خطة جاهزة (لم تُنفّذ: لا جهاز) | `docs/TEST_PLAN.md` |
 | تعليمات البناء والتشغيل | ✅ | `README.md`, `docs/BUILD_AND_RELEASE.md`, `docs/TROUBLESHOOTING.md` |
-| APK نهائي | ✅ موقّع ومتحقَّق منه | `apk/live-game-translator-1.0.12-debug.apk` |
+| APK نهائي | ✅ موقّع ومتحقَّق منه | `apk/live-game-translator-1.0.13-debug.apk` |
 
 ## 2. APK
 
 | الخاصية | القيمة |
 |---|---|
-| المسار في المستودع | `apk/live-game-translator-1.0.12-debug.apk` |
+| المسار في المستودع | `apk/live-game-translator-1.0.13-debug.apk` |
 | مسار مخرجات Gradle | `app/build/outputs/apk/debug/app-debug.apk` |
 | الحجم | 63,409,835 بايت (≈60.4 MB) |
 | MD5 | `9f67964e33fc289a995f8cfd4f918e26` |
-| SHA-256 | `c3979003bb1198956e78f1f5c7fe90b5de8c0d2e43879b20cc57c352707f8a4a` |
+| SHA-256 | `ec9e845a8cb87d7781177af5dc0a77c047423c0471c8ede5b25b1fd8f63d69ef` |
 | نوع البناء | **debug** (isDebuggable) موقّع بمفتاح المشروع الثابت `lgt-dev` |
 | مخططات التوقيع | **V2 ✅ + V3 ✅** (V1 غير مطلوب: minSdk 26) — `apksigner verify` ⇒ **Verifies** |
 | بصمة الشهادة (SHA-256) | `48754d24fdcbd18b4c60dff39960f7afee37e49c4061f80f97d81a918aa2e52f` |
 | الشهادة | `CN=Live Game Translator Dev, OU=Personal, O=mkkh01, L=Tripoli, C=LY` |
 | الحزمة | `com.mkkh01.livegametranslator` |
-| versionName / versionCode | 1.0.12 / 9 |
+| versionName / versionCode | 1.0.13 / 9 |
 | minSdk / targetSdk / compileSdk | 26 / 36 / 36 |
 | ABI | arm64-v8a + armeabi-v7a (حُذفت x86 لتقليل الحجم) |
 | تحقّق | `apksigner verify -v --print-certs` ✅ + `zipalign -c 4` ✅ + `unzip -t` ✅ |
@@ -177,7 +177,7 @@ ObservationCacheTest       4
 
 ## 14. خطوات التثبيت على الهاتف (Galaxy A34 / Android 14)
 
-1. انقل ملف `apk/live-game-translator-1.0.12-debug.apk` إلى الهاتف (أو نزّله من صفحة الإصدارات).
+1. انقل ملف `apk/live-game-translator-1.0.13-debug.apk` إلى الهاتف (أو نزّله من صفحة الإصدارات).
 2. الإعدادات → التطبيقات → وصول خاص → تثبيت تطبيقات غير معروفة → اسمح لمدير الملفات/المتصفح.
 3. افتح APK → تثبيت (سيظهر تحذير «تطبيق غير معروف» لأنه موقّع بمفتاح debug).
 4. افتح التطبيق → «فتح الإعدادات» لِإذن *الظهور فوق التطبيقات الأخرى* → منح.

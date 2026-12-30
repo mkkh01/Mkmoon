@@ -17,6 +17,7 @@ import com.mkkh01.livegametranslator.overlay.TranslationOverlayManager
 import com.mkkh01.livegametranslator.translation.Languages
 import com.mkkh01.livegametranslator.translation.SourceLanguageDetector
 import com.mkkh01.livegametranslator.core.logging.SystemLog
+import com.mkkh01.livegametranslator.overlay.OverlaySignature
 import com.mkkh01.livegametranslator.translation.TranslationException
 import com.mkkh01.livegametranslator.translation.TranslationRepository
 import com.mkkh01.livegametranslator.translation.TranslationRequest
@@ -102,6 +103,7 @@ class TranslationPipeline(
     private var lastFrameHeight = 0
 
     private var lastRenderAtMs = 0L
+    private var lastRenderSignature = ""
 
     fun start() {
         if (running) return
@@ -259,6 +261,7 @@ class TranslationPipeline(
         val newScene = sceneDetector.isNewScene(regions, width, height)
         SystemLog.i(SystemLog.TAG_SCENE, "scan regions=${regions.size} scene=$newScene")
         if (newScene) {
+            lastRenderSignature = ""
             SystemLog.i(SystemLog.TAG_SCENE, "new scene: clearing translations and re-reading the screen")
             diagnostics.onSceneChange()
             tracker.clear()
@@ -443,11 +446,27 @@ class TranslationPipeline(
         }
     }
 
+    /**
+     * Renders the overlay ONLY when the visible translation set actually changes: a new label
+     * appeared, a label was removed, its text changed, or its box moved. Frames where nothing
+     * changed are counted and skipped - the Arabic labels are never re-displayed every second.
+     */
     private fun renderOverlay(currentSettings: TranslatorSettings, force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && now - lastRenderAtMs < MIN_RENDER_INTERVAL_MS) return
-        lastRenderAtMs = now
         val visible = tracker.snapshot().filter { it.hasTranslation }
+        if (!force) {
+            val signature = OverlaySignature.signature(
+                visible.map { OverlaySignature.VisibleLabel(it.id, it.box, it.translatedText.orEmpty()) }
+            )
+            if (signature == lastRenderSignature) {
+                diagnostics.onRenderSkipped()
+                lastRenderAtMs = now
+                return
+            }
+            lastRenderSignature = signature
+        }
+        lastRenderAtMs = now
         if (visible.isEmpty()) {
             overlayManager.render(emptyList(), currentSettings)
             return

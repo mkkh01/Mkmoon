@@ -22,6 +22,8 @@ data class DiagnosticsSnapshot(
     val cacheHits: Long = 0,
     val cacheMisses: Long = 0,
     val staleResultsDropped: Long = 0,
+    /** Frames where nothing on screen changed and the overlay was NOT re-rendered. */
+    val rendersSkipped: Long = 0,
     val translationsApplied: Long = 0,
     val translationFailures: Long = 0,
     val translationsRequested: Long = 0,
@@ -161,6 +163,10 @@ class DiagnosticsRepository(
         val preview = text?.take(60)
         if (preview == _snapshot.value.lastOcrPreview) return
         _snapshot.update { it.copy(lastOcrPreview = preview) }
+    }
+
+    fun onRenderSkipped() {
+        _snapshot.update { it.copy(rendersSkipped = it.rendersSkipped + 1) }
     }
 
     fun onTranslationApplied() {
