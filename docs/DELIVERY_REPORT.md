@@ -290,3 +290,27 @@ no longer retries/rebuilds a revoked projection.
 - Download: [GitHub release v1.0.15](https://github.com/mkkh01/Mkmoon/releases/tag/v1.0.15).
 - No Android device/emulator or Samsung A34 was available. Official Android documentation could
   not be fetched from this network environment; API behavior still requires device verification.
+
+---
+
+## v1.0.16 — Translation provider and OCR text quality (2026-12-31)
+
+### Translation changes
+- Added MyMemory as a direct no-key online provider.
+- Google Translate is now followed by MyMemory and then ML Kit on-device in the quality-first
+  fallback chain.
+- Added OCR sanitization before tracking and translation for standalone numbers, symbol-only
+  noise, replacement glyphs, and decorative glyphs.
+- Existing ML Kit, LibreTranslate-compatible remote server, cache, session identity, and
+  capture/pipeline behavior remain available for rollback or private-server use.
+
+### Build and delivery verification
+- Implementation commits: `8e1c4fd3753f9625b74420be79792d802bb9b00d` and
+  `01e2a22005d00a22ee4ef851d9a51e3c5814b8f4`.
+- GitHub Actions run `52868877280`: unit tests, debug APK build, and artifact upload succeeded.
+- APK: `live-game-translator-1.0.16-debug.apk`, 63,228,997 bytes, package
+  `com.mkkh01.livegametranslator`, versionCode 17, versionName 1.0.16.
+- SHA-256: `4e070b3d14bcd747aa327cb156bec706020c8f5dfb5f6313d6ba954a750a98fc`;
+  MD5: `506a1eda63eba2efbb727028365d1f93`.
+- `apksigner verify`, `zipalign -c -v 4`, and ZIP archive checks passed.
+- No Android device/emulator was available for a real game or OCR/translation quality test.
