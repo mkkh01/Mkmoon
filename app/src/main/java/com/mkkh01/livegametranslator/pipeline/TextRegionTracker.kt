@@ -102,7 +102,7 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
     fun update(observations: List<OcrTextBlock>, nowMs: Long, urgent: Boolean = false): TrackerUpdate {
         val usable = observations
             .mapNotNull { block ->
-                val text = TextNormalizer.normalize(block.text)
+                val text = TextNormalizer.sanitizeForTranslation(block.text)
                 if (!TextNormalizer.isTranslatable(text, config.minLetters)) null
                 else block.copy(text = text)
             }

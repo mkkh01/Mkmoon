@@ -36,4 +36,19 @@ class FallbackEngineTest {
         assertEquals("أهلا", result.text)
         assertTrue(result.degraded)
     }
+
+    @Test
+    fun `resilient engine tries the next online service before offline ML Kit`() = runTest {
+        val engine = ResilientFallbackEngine(
+            listOf(
+                FakeEngine("google", true, ""),
+                FakeEngine("mymemory", false, "مرحبا"),
+                FakeEngine("mlkit", false, "أهلا"),
+            ),
+        )
+        val result = engine.translate(TranslationRequest("Hello", "en", "ar"))
+        assertEquals("مرحبا", result.text)
+        assertTrue(result.degraded)
+        assertEquals("mymemory", result.engineId)
+    }
 }

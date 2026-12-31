@@ -41,6 +41,13 @@ class TextNormalizerTest {
     }
 
     @Test
+    fun `sanitizer removes standalone numbers symbols and OCR replacement glyph`() {
+        assertEquals("Continue quest", TextNormalizer.sanitizeForTranslation("  Continue 123 quest ••• "))
+        assertEquals("", TextNormalizer.sanitizeForTranslation("••• 123"))
+        assertEquals("", TextNormalizer.sanitizeForTranslation("\uFFFD\uFFFD"))
+    }
+
+    @Test
     fun `arabic text counts as letters`() {
         assertTrue(TextNormalizer.isTranslatable("مرحبا بالعالم"))
     }

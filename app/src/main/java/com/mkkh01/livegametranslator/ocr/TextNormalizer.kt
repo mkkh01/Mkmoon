@@ -32,6 +32,27 @@ object TextNormalizer {
         return whitespace.replace(builder.toString(), " ").trim()
     }
 
+    /**
+     * Removes OCR-only noise before a line reaches a translation engine.
+     * Standalone counters and symbol-only tokens are not useful as translated text.
+     */
+    fun sanitizeForTranslation(raw: String): String {
+        val normalized = normalize(raw)
+        if (normalized.isEmpty()) return ""
+
+        val standaloneNoise = Regex("""(?:^|\s)(?:[\p{Nd}]+|[+\-×÷:;!?_~|/\\]+)(?=$|\s)""")
+        val cleaned = standaloneNoise.replace(normalized, " ")
+            .replace(Regex("""[•◆◇●○▪▫■□]+"""), " ")
+            .replace(Regex("""\uFFFD+"""), " ")
+            .replace(whitespace, " ")
+            .trim()
+
+        val letters = letterCount(cleaned)
+        val alphanumeric = cleaned.count { it.isLetterOrDigit() }
+        if (letters == 0 || (alphanumeric > 0 && letters.toFloat() / alphanumeric < 0.35f)) return ""
+        return cleaned
+    }
+
     /** Comparison key: lowercase, letters and digits only. */
     fun compact(text: String): String {
         val normalized = normalize(text).lowercase()

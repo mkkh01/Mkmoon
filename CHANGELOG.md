@@ -1,3 +1,15 @@
+## 1.0.16 — Translation quality and provider reliability
+
+### Translation improvements
+- Google Translate is now a quality-first online provider with MyMemory as a no-key fallback,
+  then ML Kit on-device as the final fallback.
+- Added a direct MyMemory option in Settings for users who prefer it as the primary provider.
+- Added OCR text sanitization before translation so standalone numbers, symbol noise, replacement
+  characters, and decorative glyphs do not reach translation engines.
+- Preserved the existing offline ML Kit and LibreTranslate paths for rollback and private-server use.
+
+---
+
 ## 1.0.15 — Capture and pipeline reliability
 
 ### Root-cause repairs

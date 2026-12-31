@@ -149,4 +149,46 @@ class FallbackTranslationEngine(
             )
         }
     }
+
+    /** Tries engines in order and stops on the first successful result. */
+    class ResilientFallbackEngine(
+        private val engines: List<TranslationEngine>,
+    ) : TranslationEngine {
+
+        init {
+            require(engines.isNotEmpty()) { "At least one translation engine is required" }
+        }
+
+        override val id: String = engines.joinToString("+") { it.id }
+        override val requiresNetwork: Boolean = engines.any { it.requiresNetwork }
+
+        override suspend fun prepare(sourceLanguage: String, targetLanguage: String) {
+            engines.forEach { runCatching { it.prepare(sourceLanguage, targetLanguage) } }
+        }
+
+        override suspend fun translate(request: TranslationRequest): TranslationResult {
+            var lastError: Throwable? = null
+            engines.forEachIndexed { index, engine ->
+                try {
+                    val result = engine.translate(request)
+                    return if (index == 0) {
+                        result
+                    } else {
+                        TranslationResult(
+                            text = result.text,
+                            engineId = result.engineId,
+                            fromCache = result.fromCache,
+                            degraded = true,
+                        )
+                    }
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Throwable) {
+                    lastError = error
+                    Logx.w("translation engine ${engine.id} failed: ${error.message}")
+                }
+            }
+            throw TranslationException("ALL_ENGINES_FAILED", "فشل جميع محركات الترجمة", lastError)
+        }
+    }
 }

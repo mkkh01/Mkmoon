@@ -9,6 +9,9 @@ enum class TranslationEngineType {
     /** Public Google endpoint: clearly better Arabic, needs internet, no API key. */
     GOOGLE_WEB,
 
+    /** MyMemory public translation API: free quota, no API key. */
+    MYMEMORY,
+
     /** LibreTranslate-compatible server owned by the user. */
     REMOTE,
 }

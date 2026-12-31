@@ -11,8 +11,8 @@
 ## روابط
 
 - المستودع: https://github.com/mkkh01/Mkmoon
-- تحميل APK مباشرة (v1.0.15، نسخة debug):
-  https://github.com/mkkh01/Mkmoon/releases/download/v1.0.15/live-game-translator-1.0.15-debug.apk
+- تحميل APK مباشرة (v1.0.16، نسخة debug):
+  https://github.com/mkkh01/Mkmoon/releases/download/v1.0.16/live-game-translator-1.0.16-debug.apk
 - بصمة SHA-256 ونتيجة التحقق من الملف: راجع ملاحظات الإصدار في GitHub وتقرير التسليم.
 
 > 💡 **لجودة عربية أفضل:** الإعدادات ← محرك الترجمة ← **Google Translate (إنترنت)**.
