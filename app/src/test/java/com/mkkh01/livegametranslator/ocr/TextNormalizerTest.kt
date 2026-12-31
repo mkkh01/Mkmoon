@@ -26,6 +26,13 @@ class TextNormalizerTest {
     }
 
     @Test
+    fun `isolated OCR letter fragments are rejected but acronyms and technical text remain`() {
+        assertFalse(TextNormalizer.isTranslatable("%1A |h. I."))
+        assertTrue(TextNormalizer.isTranslatable("FLC"))
+        assertTrue(TextNormalizer.isTranslatable("2-input fuzzy controller"))
+    }
+
+    @Test
     fun `short useful game labels and words remain translatable`() {
         assertTrue(TextNormalizer.isTranslatable("OK"))
         assertTrue(TextNormalizer.isTranslatable("HP"))

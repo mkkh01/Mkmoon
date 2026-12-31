@@ -69,4 +69,29 @@ class FallbackEngineTest {
         assertTrue(primaryPrepared)
         assertFalse(offlinePrepared)
     }
+
+    @Test
+    fun `all engine failures identify each provider and failure code`() = runTest {
+        val engine = ResilientFallbackEngine(
+            listOf(
+                FakeEngine("google", true, ""),
+                object : TranslationEngine {
+                    override val id = "mlkit"
+                    override val requiresNetwork = false
+                    override suspend fun prepare(sourceLanguage: String, targetLanguage: String) = Unit
+                    override suspend fun translate(request: TranslationRequest): TranslationResult {
+                        throw TranslationException("LOW_QUALITY_RESULT", "not translated")
+                    }
+                },
+            ),
+        )
+
+        val error = runCatching {
+            engine.translate(TranslationRequest("Hello", "en", "ar"))
+        }.exceptionOrNull() as? TranslationException
+        assertTrue(error != null)
+        error ?: return@runTest
+        assertTrue(error.message.orEmpty().contains("google:NETWORK_FAILED"))
+        assertTrue(error.message.orEmpty().contains("mlkit:LOW_QUALITY_RESULT"))
+    }
 }

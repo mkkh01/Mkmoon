@@ -7,6 +7,7 @@ package com.mkkh01.livegametranslator.ocr
 object TextNormalizer {
 
     private val whitespace = Regex("\\s+")
+    private val letterWords = Regex("""\p{L}+""")
     private val repeatedPunctuation = Regex("[^\\p{L}\\p{N}\\s]{3,}")
     private val usefulShortLabels = setOf(
         "ok", "hp", "lv", "xp", "mp", "ap", "sp", "cp", "go", "no", "yes",
@@ -78,6 +79,12 @@ object TextNormalizer {
         val compact = normalized.lowercase()
         if (compact in usefulShortLabels || labelWithCounter.matches(compact)) return true
         if (letters < maxOf(minLetters, 3)) return false
+
+        val words = letterWords.findAll(normalized).map { it.value }.toList()
+        val hasUsefulWord = words.any { it.length >= 2 }
+        val isAcronym = words.size == 1 && words.single().length >= 3 &&
+            words.single() == words.single().uppercase()
+        if (!hasUsefulWord && !isAcronym) return false
 
         val alphanumeric = normalized.count { it.isLetterOrDigit() }
         val letterRatio = letters.toFloat() / normalized.length

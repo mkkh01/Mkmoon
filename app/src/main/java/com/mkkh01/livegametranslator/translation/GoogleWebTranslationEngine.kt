@@ -169,6 +169,7 @@ class ResilientFallbackEngine(
 
     override suspend fun translate(request: TranslationRequest): TranslationResult {
         var lastError: Throwable? = null
+        val failures = mutableListOf<String>()
         engines.forEachIndexed { index, engine ->
             try {
                 val result = engine.translate(request)
@@ -186,9 +187,15 @@ class ResilientFallbackEngine(
                 throw cancellation
             } catch (error: Throwable) {
                 lastError = error
+                val code = (error as? TranslationException)?.code ?: error.javaClass.simpleName
+                failures += "${engine.id.take(24)}:${code.take(40)}"
                 Logx.w("translation engine ${engine.id} failed: ${error.message}")
             }
         }
-        throw TranslationException("ALL_ENGINES_FAILED", "فشل جميع محركات الترجمة", lastError)
+        throw TranslationException(
+            "ALL_ENGINES_FAILED",
+            "فشلت محركات الترجمة: ${failures.joinToString("; ")}",
+            lastError,
+        )
     }
 }

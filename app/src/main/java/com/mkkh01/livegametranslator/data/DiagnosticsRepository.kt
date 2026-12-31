@@ -183,7 +183,17 @@ class DiagnosticsRepository(
     }
 
     fun onTranslationApplied() {
-        _snapshot.update { it.copy(translationsApplied = it.translationsApplied + 1) }
+        _snapshot.update { current ->
+            if (current.lastError == current.lastTranslationError) {
+                current.copy(
+                    translationsApplied = current.translationsApplied + 1,
+                    lastError = null,
+                    lastHistoricalError = current.lastError ?: current.lastHistoricalError,
+                )
+            } else {
+                current.copy(translationsApplied = current.translationsApplied + 1)
+            }
+        }
     }
 
     fun onTranslationFailure(

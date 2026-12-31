@@ -177,7 +177,7 @@ private fun MetricsCard(snapshot: DiagnosticsSnapshot) {
             Metric("فشل ترجمة", snapshot.translationFailures.toString())
             if (snapshot.lastTranslationError != null) {
                 Text(
-                    "آخر خطأ ترجمة: ${snapshot.lastTranslationError}",
+                    "آخر فشل ترجمة (قد تنجح طلبات أخرى): ${snapshot.lastTranslationError}",
                     color = LgtError,
                     style = MaterialTheme.typography.bodySmall,
                 )

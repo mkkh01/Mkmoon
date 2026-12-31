@@ -50,4 +50,16 @@ class DiagnosticsRepositoryTest {
         repo.setSessionStatus(SessionStatus.IDLE)
         assertEquals("revoked", repo.snapshot.value.lastError)
     }
+
+    @Test
+    fun `a successful translation clears only the current translation error`() {
+        val repo = DiagnosticsRepository(clock = { 0 })
+        repo.onTranslationFailure("ALL_ENGINES_FAILED", 4, 12)
+
+        repo.onTranslationApplied()
+
+        assertNull(repo.snapshot.value.lastError)
+        assertEquals("ALL_ENGINES_FAILED", repo.snapshot.value.lastTranslationError)
+        assertEquals(1L, repo.snapshot.value.translationsApplied)
+    }
 }
