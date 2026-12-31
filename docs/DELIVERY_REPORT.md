@@ -314,3 +314,29 @@ no longer retries/rebuilds a revoked projection.
   MD5: `506a1eda63eba2efbb727028365d1f93`.
 - `apksigner verify`, `zipalign -c -v 4`, and ZIP archive checks passed.
 - No Android device/emulator was available for a real game or OCR/translation quality test.
+
+---
+
+## v1.0.17 — OCR stability and output validation (2026-12-31)
+
+### Root causes addressed
+- Cached OCR observations were fed to the tracker each frame and incorrectly counted as new
+  confirmations. Only fresh successful OCR scans now advance text stability; changing OCR resets
+  stability and hides the old translation immediately.
+- ML Kit line confidence is propagated to blocks and low-confidence regions are ignored; the live
+  tracker prioritizes stronger/larger OCR blocks and caps the number of blocks it processes.
+- Arabic output is validated. A clearly untranslated/Latin result fails the current engine so the
+  configured fallback chain can try another provider instead of displaying it.
+- Preparing an online engine now prepares only that provider; ML Kit's offline model is downloaded
+  only when the user selects offline translation or when an online fallback is actually needed.
+
+### Build and delivery verification
+- Commit: `e8fb0aff189794b95e9070b80b2734e514b22f40`.
+- GitHub Actions run `52873135538`: unit tests, debug APK build, and artifact upload succeeded.
+- APK: `live-game-translator-1.0.17-debug.apk`, 63,245,385 bytes, versionCode 18.
+- SHA-256: `736f06387a0a9e0282808f4b4688de79b2d1b06212e7e99b8687db09a025db31`;
+  MD5: `7ecdb645a5f2e148ecacf8cb78aa185e`.
+- APK signature and zipalign verification passed.
+- No real Android device test was available. This environment could not resolve the online
+  translation providers, so real-device network/provider behavior and game OCR quality still
+  require confirmation after installation.
