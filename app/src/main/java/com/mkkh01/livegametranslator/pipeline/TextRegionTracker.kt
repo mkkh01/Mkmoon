@@ -23,13 +23,13 @@ data class TrackedRegion(
     val attempts: Int = 0,
     val nextRetryAtMs: Long = 0L,
     val language: String? = null,
+    val confidence: Float? = null,
 ) {
     /**
      * True when something can be drawn for this region.
      *
-     * Note: the previous translation is kept on screen while a newer revision is being translated.
-     * Clearing it (the 1.0.4 behaviour) made the overlay blink: text -> empty -> new text within a
-     * few hundred milliseconds, which the user reported as flickering.
+     * A translation is visible only when it belongs to the current OCR revision; stale text is
+     * hidden immediately when the recognized source changes.
      */
     val hasTranslation: Boolean
         get() = !translatedText.isNullOrBlank()
@@ -56,8 +56,8 @@ data class TrackerConfig(
     val sameTextSimilarity: Float = 0.9f,
     /** Short UI labels ("OK", "HP", "EXIT") are worth translating too. */
     val minLetters: Int = 2,
-    /** A text that stays on screen this long is considered stable even if it was seen once. */
-    val stabilityWindowMs: Long = 300L,
+    /** Reject low-confidence OCR before it can churn a translation region. */
+    val minConfidence: Float = 0.48f,
     val maxAttempts: Int = 3,
     val retryDelayMs: Long = 2_500L,
 )
@@ -94,16 +94,18 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
     var sceneGeneration: Long = 0L
         private set
 
-    /**
-     * @param urgent true right after a new scene appeared (page turn, zoom, another app): new
-     * regions are translated immediately instead of waiting to be observed twice.
-     */
     @Synchronized
-    fun update(observations: List<OcrTextBlock>, nowMs: Long, urgent: Boolean = false): TrackerUpdate {
+    fun update(
+        observations: List<OcrTextBlock>,
+        nowMs: Long,
+        advanceStability: Boolean = true,
+    ): TrackerUpdate {
         val usable = observations
             .mapNotNull { block ->
                 val text = TextNormalizer.sanitizeForTranslation(block.text)
-                if (!TextNormalizer.isTranslatable(text, config.minLetters)) null
+                if ((block.confidence != null && block.confidence < config.minConfidence) ||
+                    !TextNormalizer.isTranslatable(text, config.minLetters)
+                ) null
                 else block.copy(text = text)
             }
             .sortedByDescending { it.box.area }
@@ -141,7 +143,8 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                 existing.copy(
                     box = stableBox(existing.box, block.box),
                     lastSeenMs = nowMs,
-                    observations = existing.observations + 1,
+                    observations = existing.observations + (if (advanceStability) 1 else 0),
+                    confidence = block.confidence ?: existing.confidence,
                 )
             } else {
                 changedTexts++
@@ -149,16 +152,18 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                     box = stableBox(existing.box, block.box),
                     sourceText = block.text,
                     revision = existing.revision + 1,
+                    firstSeenMs = nowMs,
                     lastSeenMs = nowMs,
-                    observations = existing.observations + 1,
-                    // Keep the previous translation visible until the new one arrives.
-                    translatedText = existing.translatedText,
-                    translationRevision = existing.translationRevision,
+                    observations = 1,
+                    // A translation of different text must never remain visible.
+                    translatedText = null,
+                    translationRevision = 0L,
                     translationState = TranslationState.PENDING,
                     requestedRevision = 0L,
                     attempts = 0,
                     nextRetryAtMs = 0L,
                     language = block.detectedLanguage,
+                    confidence = block.confidence,
                 )
             }
             tracks[id] = updated
@@ -220,6 +225,7 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                 observations = 1,
                 translationState = TranslationState.PENDING,
                 language = block.detectedLanguage,
+                confidence = block.confidence,
             )
         }
 
@@ -232,10 +238,7 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                 track.translationState == TranslationState.FAILED ->
                     nowMs >= track.nextRetryAtMs && track.attempts < config.maxAttempts
                 track.requestedRevision == track.revision -> false
-                urgent -> true
                 track.observations >= config.stabilityObservations -> true
-                nowMs - track.firstSeenMs >= config.stabilityWindowMs -> true
-                nowMs - track.firstSeenMs >= config.disappearGraceMs -> true
                 else -> false
             }
         }

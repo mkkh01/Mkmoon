@@ -7,12 +7,13 @@ import kotlinx.coroutines.flow.StateFlow
 /** Resolves the engine that matches the current settings without recreating clients per call. */
 class TranslationEngineFactory(private val settings: StateFlow<TranslatorSettings>) {
 
-    private val onDevice = MlKitTranslationEngine()
-    private val googleWeb = GoogleWebTranslationEngine()
-    private val myMemory = MyMemoryTranslationEngine()
+    private val mlKit = MlKitTranslationEngine()
+    private val onDevice = QualityCheckedTranslationEngine(mlKit)
+    private val googleWeb = QualityCheckedTranslationEngine(GoogleWebTranslationEngine())
+    private val myMemory = QualityCheckedTranslationEngine(MyMemoryTranslationEngine())
     private var qualityFirst: ResilientFallbackEngine? = null
     private var myMemoryFallback: FallbackTranslationEngine? = null
-    private var remoteCache: Pair<String, RemoteTranslationEngine>? = null
+    private var remoteCache: Pair<String, TranslationEngine>? = null
 
     fun current(): TranslationEngine {
         val current = settings.value
@@ -29,9 +30,11 @@ class TranslationEngineFactory(private val settings: StateFlow<TranslatorSetting
 
             current.engine == TranslationEngineType.REMOTE && current.remoteUrl.isNotBlank() -> {
                 val key = "${current.remoteUrl}|${current.remoteApiKey}"
-                remoteCache?.takeIf { it.first == key }?.second ?: RemoteTranslationEngine(
-                    baseUrl = current.remoteUrl,
-                    apiKey = current.remoteApiKey,
+                remoteCache?.takeIf { it.first == key }?.second ?: QualityCheckedTranslationEngine(
+                    RemoteTranslationEngine(
+                        baseUrl = current.remoteUrl,
+                        apiKey = current.remoteApiKey,
+                    ),
                 ).also { remoteCache = key to it }
             }
 
@@ -39,13 +42,13 @@ class TranslationEngineFactory(private val settings: StateFlow<TranslatorSetting
         }
     }
 
-    fun onDeviceEngine(): MlKitTranslationEngine = onDevice
+    fun onDeviceEngine(): MlKitTranslationEngine = mlKit
 
     /** True when the selected engine sends text off the device. */
     fun leavesDevice(): Boolean = current().requiresNetwork
 
     fun close() {
-        onDevice.close()
+        mlKit.close()
         remoteCache = null
     }
 }

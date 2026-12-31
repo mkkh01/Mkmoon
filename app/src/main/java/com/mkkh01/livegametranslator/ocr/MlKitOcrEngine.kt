@@ -91,22 +91,32 @@ class MlKitOcrEngine(
                     val rect = block.boundingBox ?: return@mapNotNull null
                     val text = TextNormalizer.normalize(block.text)
                     if (text.isEmpty()) return@mapNotNull null
+                    val lines = block.lines.mapNotNull { line ->
+                        val lineRect = line.boundingBox ?: return@mapNotNull null
+                        OcrLine(
+                            text = TextNormalizer.normalize(line.text),
+                            box = toSourceBox(
+                                lineRect.left, lineRect.top, lineRect.right, lineRect.bottom,
+                                scaleX, scaleY, offsetX, offsetY, image,
+                            ),
+                            confidence = line.confidence,
+                        )
+                    }
+                    val confidence = lines
+                        .map { it.confidence }
+                        .filterNotNull()
+                        .filter { it in 0f..1f }
+                        .takeIf { it.isNotEmpty() }
+                        ?.average()
+                        ?.toFloat()
                     OcrTextBlock(
                         text = text,
                         box = toSourceBox(
                             rect.left, rect.top, rect.right, rect.bottom,
                             scaleX, scaleY, offsetX, offsetY, image,
                         ),
-                        lines = block.lines.mapNotNull { line ->
-                            val lineRect = line.boundingBox ?: return@mapNotNull null
-                            OcrLine(
-                                text = TextNormalizer.normalize(line.text),
-                                box = toSourceBox(
-                                    lineRect.left, lineRect.top, lineRect.right, lineRect.bottom,
-                                    scaleX, scaleY, offsetX, offsetY, image,
-                                ),
-                            )
-                        },
+                        lines = lines,
+                        confidence = confidence,
                     )
                 }
             } finally {

@@ -10,9 +10,10 @@ private class FakeEngine(
     override val id: String,
     private val fail: Boolean,
     private val result: String,
+    private val onPrepare: () -> Unit = {},
 ) : TranslationEngine {
     override val requiresNetwork: Boolean = fail
-    override suspend fun prepare(sourceLanguage: String, targetLanguage: String) = Unit
+    override suspend fun prepare(sourceLanguage: String, targetLanguage: String) = onPrepare()
     override suspend fun translate(request: TranslationRequest): TranslationResult {
         if (fail) throw TranslationException("NETWORK_FAILED", "no network")
         return TranslationResult(text = result, engineId = id)
@@ -50,5 +51,22 @@ class FallbackEngineTest {
         assertEquals("مرحبا", result.text)
         assertTrue(result.degraded)
         assertEquals("mymemory", result.engineId)
+    }
+
+    @Test
+    fun `preparing online fallback does not download the offline model`() = runTest {
+        var primaryPrepared = false
+        var offlinePrepared = false
+        val engine = ResilientFallbackEngine(
+            listOf(
+                FakeEngine("google", false, "مرحبا") { primaryPrepared = true },
+                FakeEngine("mlkit", false, "أهلا") { offlinePrepared = true },
+            ),
+        )
+
+        engine.prepare("en", "ar")
+
+        assertTrue(primaryPrepared)
+        assertFalse(offlinePrepared)
     }
 }

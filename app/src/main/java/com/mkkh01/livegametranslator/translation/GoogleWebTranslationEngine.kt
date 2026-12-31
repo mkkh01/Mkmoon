@@ -129,8 +129,7 @@ class FallbackTranslationEngine(
     override val requiresNetwork: Boolean = primary.requiresNetwork
 
     override suspend fun prepare(sourceLanguage: String, targetLanguage: String) {
-        runCatching { primary.prepare(sourceLanguage, targetLanguage) }
-        secondary.prepare(sourceLanguage, targetLanguage)
+        primary.prepare(sourceLanguage, targetLanguage)
     }
 
     override suspend fun translate(request: TranslationRequest): TranslationResult {
@@ -165,7 +164,7 @@ class ResilientFallbackEngine(
     override val requiresNetwork: Boolean = engines.any { it.requiresNetwork }
 
     override suspend fun prepare(sourceLanguage: String, targetLanguage: String) {
-        engines.forEach { runCatching { it.prepare(sourceLanguage, targetLanguage) } }
+        engines.first().prepare(sourceLanguage, targetLanguage)
     }
 
     override suspend fun translate(request: TranslationRequest): TranslationResult {

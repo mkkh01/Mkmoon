@@ -1,3 +1,18 @@
+## 1.0.17 — OCR stability and translation output validation
+
+### Fixes
+- Count only fresh successful OCR scans toward text stability; cached observations no longer make
+  one noisy read look like repeated confirmation.
+- Reset stability on changed OCR text, hide stale translations immediately, and reject low-confidence
+  recognitions before they can churn the overlay.
+- Validate Arabic-script output and try the next provider when an engine returns obvious untranslated
+  Latin text.
+- Preparing an online engine no longer downloads the ML Kit model; the offline engine remains a
+  fallback on demand.
+- Limit the number of OCR blocks entering the live tracker and prioritize higher-confidence regions.
+
+---
+
 ## 1.0.16 — Translation quality and provider reliability
 
 ### Translation improvements

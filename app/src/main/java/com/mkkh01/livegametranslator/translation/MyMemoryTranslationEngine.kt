@@ -1,5 +1,6 @@
 package com.mkkh01.livegametranslator.translation
 
+import android.text.Html
 import com.mkkh01.livegametranslator.util.Logx
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +75,7 @@ class MyMemoryTranslationEngine(
             if (translated.isBlank() || translated.equals(text, ignoreCase = true)) {
                 throw TranslationException("EMPTY_RESULT", "نتيجة MyMemory فارغة")
             }
-            return translated
+            return Html.fromHtml(translated, Html.FROM_HTML_MODE_LEGACY).toString().trim()
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: TranslationException) {

@@ -40,7 +40,7 @@ object TextNormalizer {
         val normalized = normalize(raw)
         if (normalized.isEmpty()) return ""
 
-        val standaloneNoise = Regex("""(?:^|\s)(?:[\p{Nd}]+|[+\-×÷:;!?_~|/\\]+)(?=$|\s)""")
+        val standaloneNoise = Regex("""(?:^|\s)(?:[+\-×÷:;!?_~|/\\]+)(?=$|\s)""")
         val cleaned = standaloneNoise.replace(normalized, " ")
             .replace(Regex("""[•◆◇●○▪▫■□]+"""), " ")
             .replace(Regex("""\uFFFD+"""), " ")

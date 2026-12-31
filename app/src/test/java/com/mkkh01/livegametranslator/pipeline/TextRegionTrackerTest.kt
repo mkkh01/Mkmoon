@@ -38,7 +38,7 @@ class TextRegionTrackerTest {
     }
 
     @Test
-    fun `new dialogue increments the revision and keeps the old translation until replaced`() {
+    fun `new dialogue increments revision and hides stale translation`() {
         val tracker = TextRegionTracker()
         tracker.update(listOf(block("Where are you going?")), nowMs = 1_000)
         val stable = tracker.update(listOf(block("Where are you going?")), nowMs = 1_200)
@@ -47,13 +47,13 @@ class TextRegionTrackerTest {
         assertEquals(ApplyOutcome.APPLIED, tracker.applyTranslation(first.id, first.revision, "إلى أين تذهب؟"))
 
         val changed = tracker.update(listOf(block("I am going home now")), nowMs = 2_000)
-        val track = changed.translatable.first()
-
+        val track = changed.active.first()
         assertEquals(2L, track.revision)
-        // The previous Arabic stays on screen (no blink) but is flagged as out of date.
-        assertEquals("إلى أين تذهب؟", track.translatedText)
-        assertTrue(track.hasTranslation)
+        // A translation for the previous text must not remain visible under changed OCR.
+        assertNull(track.translatedText)
+        assertFalse(track.hasTranslation)
         assertFalse(track.isTranslationUpToDate)
+        assertTrue(changed.translatable.isEmpty())
     }
 
     @Test
@@ -237,10 +237,21 @@ class TextRegionTrackerTest {
     }
 
     @Test
-    fun `urgent mode translates the first observation immediately`() {
+    fun `two independently confirmed OCR observations are required`() {
         val tracker = TextRegionTracker()
-        val update = tracker.update(listOf(block("New page content")), nowMs = 1_000, urgent = true)
-        assertEquals(1, update.translatable.size)
+        val update = tracker.update(listOf(block("New page content")), nowMs = 1_000)
+        assertTrue(update.translatable.isEmpty())
+        val cached = tracker.update(listOf(block("New page content")), nowMs = 1_050, advanceStability = false)
+        assertTrue(cached.translatable.isEmpty())
+        val stable = tracker.update(listOf(block("New page content")), nowMs = 1_100)
+        assertEquals(1, stable.translatable.size)
+    }
+
+    @Test
+    fun `low confidence OCR is ignored`() {
+        val tracker = TextRegionTracker()
+        val noisy = OcrTextBlock("Qatie N Dgxy Lo Ame", dialogueBox, confidence = 0.2f)
+        assertTrue(tracker.update(listOf(noisy), nowMs = 1_000).active.isEmpty())
     }
 
     @Test

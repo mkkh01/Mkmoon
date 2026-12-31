@@ -357,10 +357,18 @@ class TranslationPipeline(
 
         val observations = scanResult?.let(observationCache::apply) ?: observationCache.snapshot()
 
-        val grouped = ParagraphMerger.merge(observations.take(MAX_TRACKED_BLOCKS))
+        val prioritized = observations
+            .sortedWith(
+                compareByDescending<OcrTextBlock> { it.confidence ?: 0.5f }
+                    .thenByDescending { it.box.area },
+            )
+            .take(MAX_TRACKED_BLOCKS)
+        val grouped = ParagraphMerger.merge(prioritized)
         val resolved = resolveLanguages(grouped, currentSettings)
         val now = System.currentTimeMillis()
-        val update = tracker.update(resolved, now, urgent = newScene)
+        val confirmedOcr = scanResult is OcrScanResult.FullSuccess ||
+            scanResult is OcrScanResult.PartialSuccess
+        val update = tracker.update(resolved, now, advanceStability = confirmedOcr)
         if (update.staleTranslationsDropped > 0) {
             diagnostics.onStaleDropped(update.staleTranslationsDropped)
         }
@@ -513,7 +521,7 @@ class TranslationPipeline(
     private fun renderOverlay(currentSettings: TranslatorSettings, force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && now - lastRenderAtMs < MIN_RENDER_INTERVAL_MS) return
-        val visible = tracker.snapshot().filter { it.hasTranslation }
+        val visible = tracker.snapshot().filter { it.hasTranslation && it.isTranslationUpToDate }
         if (!force) {
             val signature = OverlaySignature.signature(
                 visible.map { OverlaySignature.VisibleLabel(it.id, it.box, it.translatedText.orEmpty()) }
@@ -576,7 +584,7 @@ class TranslationPipeline(
     companion object {
         const val MAX_CONCURRENT_TRANSLATIONS = 3
         private const val GAME_MODE_SCAN_INTERVAL_MS = 2_000L
-        private const val MAX_TRACKED_BLOCKS = 60
+        private const val MAX_TRACKED_BLOCKS = 16
         private const val MAX_LANGUAGE_CACHE = 400
         private const val MIN_RENDER_INTERVAL_MS = 50L
         const val WARM_UP_SENTENCE = "Hello"
