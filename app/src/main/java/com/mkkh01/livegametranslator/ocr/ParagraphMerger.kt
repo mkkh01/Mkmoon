@@ -70,8 +70,25 @@ object ParagraphMerger {
         blocks: List<OcrTextBlock>,
         maxLines: Int = DEFAULT_MAX_LINES,
         maxChars: Int = DEFAULT_MAX_CHARS,
+        gameMode: Boolean = false,
     ): List<OcrTextBlock> {
         if (blocks.size <= 1) return blocks
+        if (gameMode) {
+            val separated = blocks.filter { it.text.isNotBlank() }.map { block ->
+                val text = block.text.trim()
+                val isHudCounter = text.length <= 12 &&
+                    (text.matches(Regex("""(?i)^(hp|lv|xp|mp|ap|sp|cp)\s*[:.]?\s*\d.*$""")) ||
+                        text.all { it.isDigit() || it in " ,./:×%" })
+                if (isHudCounter) block else block
+            }
+            return separated
+                .sortedWith(compareBy({ it.box.top }, { it.box.left }))
+                .flatMap { block ->
+                    val highLines = block.lines.filter { it.text.isNotBlank() }
+                    if (highLines.size <= 1) listOf(block)
+                    else mergeGameDialogLines(highLines, block)
+                }
+        }
         val sorted = blocks.sortedWith(compareBy({ it.box.top }, { it.box.left }))
         val openParagraphs = ArrayList<OpenParagraph>()
         val completed = ArrayList<OcrTextBlock>()
@@ -207,5 +224,64 @@ object ParagraphMerger {
             right = maxOf(a.right, b.right),
             bottom = maxOf(a.bottom, b.bottom),
         )
+    }
+
+    private fun mergeGameDialogLines(
+        lines: List<OcrLine>,
+        fallback: OcrTextBlock,
+    ): List<OcrTextBlock> {
+        val sorted = lines.sortedWith(compareBy({ it.box.top }, { it.box.left }))
+        val result = ArrayList<OcrTextBlock>()
+        var currentLines = ArrayList<OcrLine>()
+        var currentBox: Box? = null
+        var currentText = StringBuilder()
+
+        fun flush() {
+            if (currentLines.isEmpty()) return
+            val box = currentBox ?: return
+            result.add(
+                OcrTextBlock(
+                    text = currentText.toString().trim(),
+                    box = box,
+                    lines = currentLines.toList(),
+                    confidence = currentLines.mapNotNull { it.confidence }.takeIf { it.isNotEmpty() }
+                        ?.average()?.toFloat(),
+                    detectedLanguage = fallback.detectedLanguage,
+                ),
+            )
+            currentLines = ArrayList()
+            currentBox = null
+            currentText = StringBuilder()
+        }
+
+        for (line in sorted) {
+            val previous = currentLines.lastOrNull()
+            val lineHeight = maxOf(line.box.height, previous?.box?.height ?: line.box.height, 1)
+            val gap = if (previous == null) 0 else line.box.top - previous.box.bottom
+            val overlap = if (currentBox == null) 0f else horizontalOverlapRatio(currentBox, line.box)
+            val heightRatio = if (previous == null) 1f else
+                maxOf(previous.box.height, line.box.height).toFloat() /
+                    minOf(previous.box.height, line.box.height).coerceAtLeast(1).toFloat()
+            val canJoin = previous != null &&
+                currentLines.size < 4 &&
+                currentText.length + line.text.length <= 300 &&
+                gap in 0..(lineHeight * 0.9f).toInt() &&
+                overlap >= 0.55f &&
+                heightRatio <= 1.35f
+
+            if (previous == null || canJoin) {
+                if (currentLines.isNotEmpty() && currentText.isNotEmpty()) currentText.append(' ')
+                currentText.append(line.text)
+                currentLines.add(line)
+                currentBox = if (currentBox == null) line.box else union(currentBox, line.box)
+            } else {
+                flush()
+                currentText.append(line.text)
+                currentLines.add(line)
+                currentBox = line.box
+            }
+        }
+        flush()
+        return result.ifEmpty { listOf(fallback) }
     }
 }

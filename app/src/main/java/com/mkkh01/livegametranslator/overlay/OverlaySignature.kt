@@ -9,9 +9,12 @@ import com.mkkh01.livegametranslator.core.model.Box
  */
 object OverlaySignature {
 
-    fun signature(labels: List<VisibleLabel>): String = labels.joinToString("|") { label ->
-        "${label.id}:${label.box.left},${label.box.top},${label.box.right},${label.box.bottom}:${label.text}"
-    }
+    fun signature(labels: List<VisibleLabel>): String =
+        labels.distinctBy { "${it.id}:${it.box.left},${it.box.top},${it.box.right},${it.box.bottom}:${it.text}" }
+            .sortedBy { it.id }
+            .joinToString("|") { label ->
+                "${label.id}:${label.box.left},${label.box.top},${label.box.right},${label.box.bottom}:${label.text}"
+            }
 
     data class VisibleLabel(
         val id: Long,

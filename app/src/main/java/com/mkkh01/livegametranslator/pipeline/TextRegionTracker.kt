@@ -24,6 +24,9 @@ data class TrackedRegion(
     val nextRetryAtMs: Long = 0L,
     val language: String? = null,
     val confidence: Float? = null,
+    val candidateText: String? = null,
+    val candidateObservations: Int = 0,
+    val candidateConfidence: Float? = null,
 ) {
     /**
      * True when something can be drawn for this region.
@@ -103,7 +106,8 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
         val usable = observations
             .mapNotNull { block ->
                 val text = TextNormalizer.sanitizeForTranslation(block.text)
-                if ((block.confidence != null && block.confidence < config.minConfidence) ||
+                if (!TextNormalizer.isPlausibleLanguageText(text) ||
+                    (block.confidence != null && block.confidence < config.minConfidence) ||
                     !TextNormalizer.isTranslatable(text, config.minLetters)
                 ) null
                 else block.copy(text = text)
@@ -139,33 +143,69 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                 config.sameTextSimilarity,
             )
             val partialOfExisting = !sameText && isPartialSubset(existing.sourceText, block.text)
-            val updated = if (sameText || (partialOfExisting && (existing.hasTranslation || existing.observations >= config.stabilityObservations))) {
+            val updated = if (sameText) {
                 duplicatesSkipped++
                 existing.copy(
                     box = stableBox(existing.box, block.box),
                     lastSeenMs = nowMs,
                     observations = existing.observations + (if (advanceStability) 1 else 0),
                     confidence = block.confidence ?: existing.confidence,
+                    candidateText = null,
+                    candidateObservations = 0,
+                    candidateConfidence = null,
                 )
-            } else {
-                changedTexts++
+            } else if (partialOfExisting && (existing.hasTranslation || existing.observations >= config.stabilityObservations)) {
+                duplicatesSkipped++
                 existing.copy(
                     box = stableBox(existing.box, block.box),
-                    sourceText = block.text,
-                    revision = existing.revision + 1,
-                    firstSeenMs = nowMs,
                     lastSeenMs = nowMs,
-                    observations = 1,
-                    // A translation of different text must never remain visible.
-                    translatedText = null,
-                    translationRevision = 0L,
-                    translationState = TranslationState.PENDING,
-                    requestedRevision = 0L,
-                    attempts = 0,
-                    nextRetryAtMs = 0L,
-                    language = block.detectedLanguage,
-                    confidence = block.confidence,
+                    observations = existing.observations + (if (advanceStability) 1 else 0),
+                    confidence = block.confidence ?: existing.confidence,
+                    candidateText = null,
+                    candidateObservations = 0,
                 )
+            } else {
+                if (!advanceStability) {
+                    existing.copy(lastSeenMs = nowMs)
+                } else {
+                    val candidateMatches = existing.candidateText?.let {
+                        TextNormalizer.isPracticallySame(it, block.text, config.sameTextSimilarity)
+                    } == true
+                    val candidateObservations = if (candidateMatches) {
+                        existing.candidateObservations + 1
+                    } else {
+                        1
+                    }
+                    if (candidateObservations >= config.stabilityObservations) {
+                        changedTexts++
+                        existing.copy(
+                            box = stableBox(existing.box, block.box),
+                            sourceText = block.text,
+                            revision = existing.revision + 1,
+                            firstSeenMs = nowMs,
+                            lastSeenMs = nowMs,
+                            observations = config.stabilityObservations,
+                            translatedText = null,
+                            translationRevision = 0L,
+                            translationState = TranslationState.PENDING,
+                            requestedRevision = 0L,
+                            attempts = 0,
+                            nextRetryAtMs = 0L,
+                            language = block.detectedLanguage,
+                            confidence = block.confidence,
+                            candidateText = null,
+                            candidateObservations = 0,
+                            candidateConfidence = null,
+                        )
+                    } else {
+                        existing.copy(
+                            lastSeenMs = nowMs,
+                            candidateText = block.text,
+                            candidateObservations = candidateObservations,
+                            candidateConfidence = block.confidence,
+                        )
+                    }
+                }
             }
             tracks[id] = updated
         }

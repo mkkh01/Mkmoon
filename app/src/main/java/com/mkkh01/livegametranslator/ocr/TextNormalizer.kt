@@ -54,6 +54,48 @@ object TextNormalizer {
         return cleaned
     }
 
+    /** Rejects OCR fragments that have no stable linguistic shape, including Latin/number noise. */
+    fun isPlausibleLanguageText(text: String): Boolean {
+        val normalized = normalize(text)
+        if (normalized.isEmpty()) return false
+        val letters = letterCount(normalized)
+        val digits = normalized.count { it.isDigit() }
+        val symbols = normalized.length - letters - digits -
+            normalized.count { it.isWhitespace() }
+        if (letters == 0) return false
+        val alphanumeric = letters + digits
+        if (letters.toFloat() / alphanumeric < 0.35f) return false
+        if (symbols.toFloat() / normalized.length.coerceAtLeast(1) > 0.35f) return false
+
+        val words = letterWords.findAll(normalized).map { it.value }.toList()
+        if (words.isEmpty()) return false
+        val hasLinguisticWord = words.any { word ->
+            word.length >= 2 &&
+                (labelWithCounter.matches(word.lowercase()) ||
+                    word.length >= 3 ||
+                    usefulShortLabels.contains(word.lowercase()))
+        }
+        if (!hasLinguisticWord) return false
+        val vowelOrLongWord = words.any { it.length >= 4 } ||
+            words.any { usefulShortLabels.contains(it.lowercase()) } ||
+            normalized.count { it.isLetter() } >= 8
+        if (!vowelOrLongWord) return false
+
+        val latinWords = words.filter { word ->
+            word.all { it in 'A'..'Z' || it in 'a'..'z' }
+        }
+        if (latinWords.isNotEmpty()) {
+            val suspicious = latinWords.count { word ->
+                val lower = word.lowercase()
+                val hasVowel = lower.any { it in "aeiouy" }
+                val isAcronym = word.length <= 5 && word == word.uppercase()
+                word.length >= 4 && !hasVowel && !isAcronym
+            }
+            if (suspicious * 2 >= latinWords.size.coerceAtLeast(1)) return false
+        }
+        return true
+    }
+
     /** Comparison key: lowercase, letters and digits only. */
     fun compact(text: String): String {
         val normalized = normalize(text).lowercase()

@@ -76,4 +76,12 @@ class TextNormalizerTest {
         assertEquals(0f, TextNormalizer.similarity("", "abc"), 0.001f)
         assertTrue(TextNormalizer.similarity("abcd", "abce") in 0.5f..1f)
     }
+
+    @Test
+    fun `random latin and numeric OCR fragments are implausible`() {
+        assertFalse(TextNormalizer.isPlausibleLanguageText("X7 2A !!"))
+        assertFalse(TextNormalizer.isPlausibleLanguageText("L0 0R M"))
+        assertTrue(TextNormalizer.isPlausibleLanguageText("Level 12"))
+        assertTrue(TextNormalizer.isPlausibleLanguageText("HP 99"))
+    }
 }

@@ -351,6 +351,12 @@ class TranslationPipeline(
                 diagnostics.onTextsDetected(recognized.size)
                 diagnostics.onOcrPreview(recognized.first().text)
             }
+            if (plan.fullScreen || plan.runOcr) {
+                scanScheduler.reportRegionScan(
+                    System.currentTimeMillis(),
+                    if (plan.fullScreen) recognized.size else recognized.count { it.text.isNotBlank() },
+                )
+            }
             if (scanResult == null) {
                 scanResult = if (plan.fullScreen) {
                     OcrScanResult.FullSuccess(recognized)
@@ -362,14 +368,16 @@ class TranslationPipeline(
 
         val observations = scanResult?.let(observationCache::apply) ?: observationCache.snapshot()
 
-        val grouped = ParagraphMerger.merge(observations)
+        val grouped = ParagraphMerger.merge(observations, gameMode = currentSettings.gameMode)
         val prioritized = grouped
             .sortedWith(
                 compareByDescending<OcrTextBlock> { it.confidence ?: 0.5f }
                     .thenByDescending { it.box.area },
             )
             .take(MAX_TRACKED_BLOCKS)
-        val resolved = resolveLanguages(prioritized, currentSettings)
+        val resolved = filterSelfCapturedTranslations(
+            resolveLanguages(prioritized, currentSettings),
+        )
         val now = System.currentTimeMillis()
         val confirmedOcr = scanResult is OcrScanResult.FullSuccess ||
             scanResult is OcrScanResult.PartialSuccess
@@ -398,8 +406,35 @@ class TranslationPipeline(
         val gameMode = currentSettings.gameMode
         if (gameModeActive == gameMode) return
         gameModeActive = gameMode
+        changeDetector.setGameMode(gameMode)
+        loadGovernor.setGameMode(gameMode)
+        scanScheduler.setGameMode(gameMode)
         scanScheduler.updateInterval(if (gameMode) GAME_MODE_SCAN_INTERVAL_MS else ScanScheduler.DEFAULT_FULL_SCAN_INTERVAL_MS)
         scanScheduler.requestFullScan()
+    }
+
+    private fun filterSelfCapturedTranslations(
+        blocks: List<OcrTextBlock>,
+    ): List<OcrTextBlock> {
+        val protectedTracks = tracker.snapshot().filter {
+            it.isTranslationUpToDate && !it.translatedText.isNullOrBlank()
+        }
+        if (protectedTracks.isEmpty()) return blocks
+        return blocks.filter { block ->
+            protectedTracks.none { track ->
+                val overlaps = track.box.intersect(block.box)?.area?.let { intersectionArea ->
+                    val smallest = minOf(track.box.area, block.box.area).coerceAtLeast(1L)
+                    intersectionArea.toFloat() / smallest.toFloat() >= 0.35f
+                } == true
+                if (!overlaps) false
+                else {
+                    val translated = track.translatedText.orEmpty()
+                    val source = track.sourceText
+                    TextNormalizer.isPracticallySame(translated, block.text, 0.82f) ||
+                        TextNormalizer.isPracticallySame(source, block.text, 0.97f)
+                }
+            }
+        }
     }
 
     private suspend fun resolveLanguages(

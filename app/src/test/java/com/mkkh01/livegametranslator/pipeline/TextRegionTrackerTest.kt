@@ -48,12 +48,19 @@ class TextRegionTrackerTest {
 
         val changed = tracker.update(listOf(block("I am going home now")), nowMs = 2_000)
         val track = changed.active.first()
-        assertEquals(2L, track.revision)
+        // First observation is only a candidate: the current translation remains visible.
+        assertEquals(1L, track.revision)
+        assertEquals("إلى أين تذهب؟", track.translatedText)
+        assertTrue(track.isTranslationUpToDate)
+
+        val confirmed = tracker.update(listOf(block("I am going home now")), nowMs = 2_200)
+        val confirmedTrack = confirmed.active.first()
+        assertEquals(2L, confirmedTrack.revision)
         // A translation for the previous text must not remain visible under changed OCR.
-        assertNull(track.translatedText)
-        assertFalse(track.hasTranslation)
-        assertFalse(track.isTranslationUpToDate)
-        assertTrue(changed.translatable.isEmpty())
+        assertNull(confirmedTrack.translatedText)
+        assertFalse(confirmedTrack.hasTranslation)
+        assertFalse(confirmedTrack.isTranslationUpToDate)
+        assertTrue(confirmed.translatable.isEmpty())
     }
 
     @Test
@@ -263,5 +270,36 @@ class TextRegionTrackerTest {
         val zoomed = Box(60, 780, 1000, 900)
         tracker.update(listOf(block("Zoomed paragraph", zoomed)), nowMs = 1_400)
         assertEquals(zoomed, tracker.snapshot().first().box)
+    }
+
+    @Test
+    fun `one transient OCR character error keeps the existing translation`() {
+        val tracker = TextRegionTracker()
+        tracker.update(listOf(block("Welcome to the city")), nowMs = 1_000)
+        val stable = tracker.update(listOf(block("Welcome to the city")), nowMs = 1_200)
+        val track = stable.translatable.first()
+        tracker.markRequested(track.id, track.revision)
+        tracker.applyTranslation(track.id, track.revision, "مرحبا بك في المدينة")
+
+        val bad = tracker.update(listOf(block("Welcome to the citv")), nowMs = 1_400)
+        assertEquals(1L, bad.active.first().revision)
+        assertEquals("مرحبا بك في المدينة", bad.active.first().translatedText)
+        val recovered = tracker.update(listOf(block("Welcome to the city")), nowMs = 1_600)
+        assertEquals(1L, recovered.active.first().revision)
+        assertEquals("مرحبا بك في المدينة", recovered.active.first().translatedText)
+        assertEquals(0, recovered.changedTexts)
+    }
+
+    @Test
+    fun `repeated independent OCR text changes are confirmed`() {
+        val tracker = TextRegionTracker()
+        tracker.update(listOf(block("Press START")), nowMs = 1_000)
+        tracker.update(listOf(block("Press START")), nowMs = 1_200)
+        val firstChange = tracker.update(listOf(block("Choose a weapon")), nowMs = 1_400)
+        assertEquals(1L, firstChange.active.first().revision)
+        val confirmed = tracker.update(listOf(block("Choose a weapon")), nowMs = 1_600)
+        assertEquals(2L, confirmed.active.first().revision)
+        assertEquals(1, confirmed.changedTexts)
+        assertEquals("Choose a weapon", confirmed.active.first().sourceText)
     }
 }

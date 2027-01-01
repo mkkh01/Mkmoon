@@ -106,12 +106,15 @@ class BookAndGameStabilityTest {
 
         // Dialogue 2 replaces Dialogue 1 immediately in game
         val changed = tracker.update(listOf(OcrTextBlock("Beware of the dragon ahead.", dialogueBox)), nowMs = 1_500)
-        assertEquals(1, changed.changedTexts)
-        assertNull("Old translation must be cleared immediately", changed.active.single().translatedText)
-        assertFalse(changed.active.single().isTranslationUpToDate)
+        assertEquals(0, changed.changedTexts)
+        assertEquals("Old translation is kept while the candidate is confirmed", "اضغط ابدأ لبدء المهمة!", changed.active.single().translatedText)
+        assertTrue(changed.active.single().isTranslationUpToDate)
 
         // Second observation confirms Dialogue 2 for translation
         val stable2 = tracker.update(listOf(OcrTextBlock("Beware of the dragon ahead.", dialogueBox)), nowMs = 1_700)
+        assertEquals(1, stable2.changedTexts)
+        assertNull("Old translation must be cleared after confirmation", stable2.active.single().translatedText)
+        assertFalse(stable2.active.single().isTranslationUpToDate)
         assertEquals(1, stable2.translatable.size)
         val t2 = stable2.translatable.single()
         tracker.markRequested(t2.id, t2.revision)

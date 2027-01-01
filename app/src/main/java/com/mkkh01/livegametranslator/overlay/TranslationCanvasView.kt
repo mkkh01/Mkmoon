@@ -69,7 +69,15 @@ class TranslationCanvasView(context: Context) : View(context) {
         val newSignature = computeSignature(newLabels, settings)
         if (!force && newSignature == signature) return
         signature = newSignature
-        labels = if (newLabels.size > MAX_LABELS) newLabels.take(MAX_LABELS) else newLabels
+        val deDuplicated = LinkedHashMap<Long, Label>()
+        for (label in newLabels) {
+            val existing = deDuplicated[label.id]
+            if (existing == null) deDuplicated[label.id] = label
+        }
+        val stableLabels = deDuplicated.values.toList().take(MAX_LABELS)
+        labels = stableLabels
+        val activeIds = stableLabels.mapTo(HashSet()) { it.id }
+        layoutCache.keys.retainAll(activeIds)
         textSizeSp = settings.textSizeSp
         textColorArgb = settings.textColorArgb
         backgroundAlpha = settings.backgroundAlpha

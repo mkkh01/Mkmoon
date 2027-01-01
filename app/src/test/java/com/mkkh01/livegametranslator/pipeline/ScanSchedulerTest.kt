@@ -80,4 +80,16 @@ class ScanSchedulerTest {
         assertTrue(gamePlan.runOcr)
         assertFalse(gamePlan.fullScreen)
     }
+
+    @Test
+    fun `game mode cools rejected moving regions`() {
+        val scheduler = ScanScheduler(fullScanIntervalMs = 2_000)
+        scheduler.setGameMode(true)
+        assertTrue(scheduler.decide(nowMs = 0, changedRegions = 0).fullScreen)
+        scheduler.reportRegionScan(nowMs = 100, recognizedTextCount = 0)
+        val plan = scheduler.decide(nowMs = 500, changedRegions = 3)
+        assertFalse(plan.runOcr)
+        assertFalse(plan.fullScreen)
+        assertFalse(scheduler.decide(nowMs = 1_700, changedRegions = 3).runOcr)
+    }
 }

@@ -34,6 +34,14 @@ class ChangeDetector(private val config: ChangeDetectionConfig = ChangeDetection
 
     private var previous: LumaFrame? = null
     private var fullFramePending = true
+    @Volatile
+    private var gameMode = false
+
+    fun setGameMode(enabled: Boolean) {
+        if (gameMode == enabled) return
+        gameMode = enabled
+        reset()
+    }
 
     fun reset() {
         previous = null
@@ -100,7 +108,8 @@ class ChangeDetector(private val config: ChangeDetectionConfig = ChangeDetection
         val mask = BooleanArray(tilesX * tilesY)
         val cur = current.pixels
         val old = prev.pixels
-        val threshold = config.pixelThreshold
+        val threshold = if (gameMode) 32 else config.pixelThreshold
+        val requiredRatio = if (gameMode) 0.16f else config.tileChangeRatio
         val tile = config.tileSize
 
         for (ty in 0 until tilesY) {
@@ -119,7 +128,7 @@ class ChangeDetector(private val config: ChangeDetectionConfig = ChangeDetection
                         if (delta >= threshold || delta <= -threshold) changed++
                     }
                 }
-                if (total > 0 && changed.toFloat() / total >= config.tileChangeRatio) {
+                if (total > 0 && changed.toFloat() / total >= requiredRatio) {
                     mask[ty * tilesX + tx] = true
                 }
             }

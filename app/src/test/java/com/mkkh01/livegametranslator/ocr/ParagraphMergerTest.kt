@@ -113,4 +113,30 @@ class ParagraphMergerTest {
         assertEquals("Left column line one Left column line two", merged[0].text)
         assertEquals("Right column line one Right column line two", merged[1].text)
     }
+
+    @Test
+    fun `game mode keeps adjacent HUD and dialogue boxes separate`() {
+        val merged = ParagraphMerger.merge(
+            listOf(
+                line("LV 5", 100, left = 20, right = 120),
+                line("Elena", 100, left = 180, right = 300),
+                line("The dragon is approaching.", 170, left = 180, right = 700),
+            ),
+            gameMode = true,
+        )
+        assertEquals(3, merged.size)
+    }
+
+    @Test
+    fun `game mode merges only aligned adjacent dialogue lines`() {
+        val merged = ParagraphMerger.merge(
+            listOf(
+                line("Open the eastern gate", 100, left = 100, right = 700),
+                line("before the guards arrive", 134, left = 110, right = 710),
+            ),
+            gameMode = true,
+        )
+        assertEquals(1, merged.size)
+        assertEquals("Open the eastern gate before the guards arrive", merged.first().text)
+    }
 }

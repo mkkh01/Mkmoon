@@ -16,6 +16,11 @@ class LoadGovernor(
     private val maxIntervalMs: Long = 900L,
     initialIntervalMs: Long = 280L,
 ) {
+    private var gameMode = false
+    fun setGameMode(enabled: Boolean) {
+        gameMode = enabled
+        if (enabled) intervalMs = intervalMs.coerceAtLeast(280L)
+    }
     @Volatile
     private var intervalMs: Long = initialIntervalMs.coerceIn(minIntervalMs, maxIntervalMs)
 
@@ -34,7 +39,8 @@ class LoadGovernor(
             idle -> (current * 0.95f).toLong()
             else -> current
         }
-        intervalMs = next.coerceIn(minIntervalMs, maxIntervalMs)
+        val effectiveMin = if (gameMode) maxOf(minIntervalMs, 280L) else minIntervalMs
+        intervalMs = next.coerceIn(effectiveMin, maxIntervalMs)
     }
 
     /** Explains the current pacing to the diagnostics screen. */
