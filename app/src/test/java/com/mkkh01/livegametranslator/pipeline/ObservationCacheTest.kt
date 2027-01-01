@@ -99,4 +99,43 @@ class ObservationCacheTest {
         cache.apply(OcrScanResult.FullSuccess(emptyList()))
         assertNull(cache.failure)
     }
+
+    @Test
+    fun `partial scan with truncated fragment does not replace full paragraph`() {
+        val cache = ObservationCache()
+        val fullParagraph = block(
+            "This is a complete paragraph from a book page that should not be replaced by a fragment.",
+            Box(40, 100, 900, 300),
+        )
+        cache.apply(OcrScanResult.FullSuccess(listOf(fullParagraph)))
+
+        val after = cache.apply(
+            OcrScanResult.PartialSuccess(
+                regions = listOf(Box(40, 100, 300, 160)),
+                blocks = listOf(block("This is a complete", Box(40, 100, 300, 140))),
+            ),
+        )
+
+        assertEquals(1, after.size)
+        assertEquals(fullParagraph.text, after.first().text)
+    }
+
+    @Test
+    fun `single incomplete full scan does not replace full paragraph with truncated text`() {
+        val cache = ObservationCache()
+        val fullParagraph = block(
+            "The quick brown fox jumps over the lazy dog across the quiet meadow.",
+            Box(40, 100, 900, 260),
+        )
+        cache.apply(OcrScanResult.FullSuccess(listOf(fullParagraph)))
+
+        val after = cache.apply(
+            OcrScanResult.FullSuccess(
+                listOf(block("The quick brown fox", Box(40, 100, 500, 140))),
+            ),
+        )
+
+        assertEquals(1, after.size)
+        assertEquals(fullParagraph.text, after.first().text)
+    }
 }

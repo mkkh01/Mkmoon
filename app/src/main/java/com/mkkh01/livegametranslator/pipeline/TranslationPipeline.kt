@@ -10,6 +10,7 @@ import com.mkkh01.livegametranslator.detection.RegionMerger
 import com.mkkh01.livegametranslator.detection.SceneChangeDetector
 import com.mkkh01.livegametranslator.ocr.OcrEngine
 import com.mkkh01.livegametranslator.ocr.ParagraphMerger
+import com.mkkh01.livegametranslator.ocr.TextNormalizer
 import com.mkkh01.livegametranslator.overlay.LabelRequest
 import com.mkkh01.livegametranslator.overlay.OverlayLayoutConfig
 import com.mkkh01.livegametranslator.overlay.OverlayPositionMapper
@@ -104,6 +105,9 @@ class TranslationPipeline(
     /** Cached OCR->language mapping; language identification on 40 blocks per frame is wasteful. */
     private val languageCache = HashMap<String, String>()
 
+    /** Normalized (punctuation/whitespace-insensitive) translation reuse for minor OCR jitter. */
+    private val stableTranslations = HashMap<String, String>()
+
     @Volatile
     private var running = false
 
@@ -161,6 +165,7 @@ class TranslationPipeline(
         }
         tracker.clear()
         observationCache.clear()
+        stableTranslations.clear()
         overlayManager.clearTranslations()
     }
 
@@ -357,14 +362,14 @@ class TranslationPipeline(
 
         val observations = scanResult?.let(observationCache::apply) ?: observationCache.snapshot()
 
-        val prioritized = observations
+        val grouped = ParagraphMerger.merge(observations)
+        val prioritized = grouped
             .sortedWith(
                 compareByDescending<OcrTextBlock> { it.confidence ?: 0.5f }
                     .thenByDescending { it.box.area },
             )
             .take(MAX_TRACKED_BLOCKS)
-        val grouped = ParagraphMerger.merge(prioritized)
-        val resolved = resolveLanguages(grouped, currentSettings)
+        val resolved = resolveLanguages(prioritized, currentSettings)
         val now = System.currentTimeMillis()
         val confirmedOcr = scanResult is OcrScanResult.FullSuccess ||
             scanResult is OcrScanResult.PartialSuccess
@@ -409,7 +414,8 @@ class TranslationPipeline(
             val language = if (source != Languages.AUTO) {
                 source
             } else {
-                languageCache[block.text] ?: run {
+                val cacheKey = TextNormalizer.compact(block.text).ifEmpty { block.text }
+                languageCache[cacheKey] ?: run {
                     val detected = try {
                         languageDetector.detect(block.text)
                     } catch (cancellation: CancellationException) {
@@ -419,7 +425,7 @@ class TranslationPipeline(
                         null
                     } ?: Languages.guessFromScript(block.text)
                     if (languageCache.size > MAX_LANGUAGE_CACHE) languageCache.clear()
-                    languageCache[block.text] = detected
+                    languageCache[cacheKey] = detected
                     detected
                 }
             }
@@ -434,11 +440,36 @@ class TranslationPipeline(
         return a.substringBefore('-').equals(b.substringBefore('-'), ignoreCase = true)
     }
 
+    private fun stableTranslationKey(
+        sourceLanguage: String,
+        targetLanguage: String,
+        text: String,
+    ): String {
+        val compact = TextNormalizer.compact(text).ifEmpty { TextNormalizer.normalize(text) }
+        return "$sourceLanguage|$targetLanguage|$compact"
+    }
+
     private fun requestTranslation(track: TrackedRegion, currentSettings: TranslatorSettings) {
         val sourceLanguage = track.language ?: currentSettings.sourceLanguage
         if (sourceLanguage == Languages.AUTO) {
             SystemLog.w(SystemLog.TAG_TRANSLATE, "skipped: source language unresolved len=${track.sourceText.length}")
             diagnostics.onTranslationFailure("SOURCE_LANGUAGE_UNRESOLVED", track.sourceText.length.toLong(), track.sourceText.hashCode())
+            return
+        }
+        val stableKey = stableTranslationKey(sourceLanguage, currentSettings.targetLanguage, track.sourceText)
+        val reused = synchronized(stableTranslations) { stableTranslations[stableKey] }
+        if (reused != null) {
+            tracker.markRequested(track.id, track.revision)
+            if (tracker.applyTranslation(
+                    track.id,
+                    track.revision,
+                    reused,
+                    expectedSceneGeneration = track.sceneGeneration,
+                ) == ApplyOutcome.APPLIED
+            ) {
+                diagnostics.onTranslationApplied()
+                renderOverlay(currentSettings, force = true)
+            }
             return
         }
         tracker.markRequested(track.id, track.revision)
@@ -471,6 +502,10 @@ class TranslationPipeline(
                         SystemLog.TAG_TRANSLATE,
                         "ok engine=${result.engineId} len=${track.sourceText.length} hash=${track.sourceText.hashCode()} in ${System.currentTimeMillis() - startedAt} ms",
                     )
+                    synchronized(stableTranslations) {
+                        if (stableTranslations.size >= MAX_LANGUAGE_CACHE) stableTranslations.clear()
+                        stableTranslations[stableKey] = result.text
+                    }
                     when (
                         tracker.applyTranslation(
                             track.id,

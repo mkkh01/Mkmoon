@@ -63,4 +63,54 @@ class ParagraphMergerTest {
         )
         assertEquals("This is an example of a break.", merged.first().text)
     }
+
+    @Test
+    fun `long book paragraph up to 12 lines merges into a single box`() {
+        val lines = (0 until 12).map { idx ->
+            line("This is line number $idx of a long book paragraph", 100 + idx * 34)
+        }
+        val merged = ParagraphMerger.merge(lines)
+        assertEquals(1, merged.size)
+        assertEquals(12, merged.first().lines.size)
+    }
+
+    @Test
+    fun `centered heading is not merged with body paragraph`() {
+        val heading = OcrTextBlock(
+            text = "Chapter One",
+            box = Box(340, 100, 600, 146),
+        )
+        val body1 = line("The morning sun rose slowly over the quiet valley.", 156, left = 40, right = 900)
+        val body2 = line("Birds began to sing across the tall pine trees.", 190, left = 40, right = 900)
+        val merged = ParagraphMerger.merge(listOf(heading, body1, body2))
+        assertEquals(2, merged.size)
+        assertEquals("Chapter One", merged[0].text)
+        assertTrue(merged[1].text.startsWith("The morning sun"))
+    }
+
+    @Test
+    fun `indented new paragraph after completed sentence is kept separate`() {
+        val p1Line1 = line("First paragraph starts here and continues across", 100, left = 40, right = 900)
+        val p1Line2 = line("the full width of the page until it ends.", 134, left = 40, right = 620)
+        val p2Line1 = line("Second paragraph begins with an indent here", 172, left = 95, right = 900)
+        val p2Line2 = line("and continues along the normal left margin.", 206, left = 40, right = 900)
+
+        val merged = ParagraphMerger.merge(listOf(p1Line1, p1Line2, p2Line1, p2Line2))
+        assertEquals(2, merged.size)
+        assertTrue(merged[0].text.endsWith("until it ends."))
+        assertTrue(merged[1].text.startsWith("Second paragraph"))
+    }
+
+    @Test
+    fun `interleaved two-column lines stay grouped per column`() {
+        val l1 = line("Left column line one", 100, left = 20, right = 420)
+        val r1 = line("Right column line one", 102, left = 520, right = 920)
+        val l2 = line("Left column line two", 134, left = 20, right = 420)
+        val r2 = line("Right column line two", 136, left = 520, right = 920)
+
+        val merged = ParagraphMerger.merge(listOf(l1, r1, l2, r2))
+        assertEquals(2, merged.size)
+        assertEquals("Left column line one Left column line two", merged[0].text)
+        assertEquals("Right column line one Right column line two", merged[1].text)
+    }
 }

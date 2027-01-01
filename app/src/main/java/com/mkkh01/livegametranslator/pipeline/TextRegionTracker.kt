@@ -41,7 +41,7 @@ data class TrackedRegion(
 
 data class TrackerConfig(
     /** Minimum IoU to consider an OCR block as "the same region" as a tracked one. */
-    val iouMatchThreshold: Float = 0.2f,
+    val iouMatchThreshold: Float = 0.15f,
     /**
      * A region must be missing for this long before its overlay is removed (anti-flicker).
      * Raised to 1.5 s in 1.0.5: a single whole-screen OCR pass can miss one line by accident, and
@@ -78,7 +78,7 @@ enum class ApplyOutcome { APPLIED, STALE, UNKNOWN }
  * Heart of the "always on" behaviour.
  *
  * Responsibilities:
- *  - match OCR blocks to previously tracked screen regions (IoU),
+ *  - match OCR blocks to previously tracked screen regions (IoU + containment),
  *  - assign a monotonically increasing revision to every text change,
  *  - de-duplicate OCR noise ([TextNormalizer.isPracticallySame]),
  *  - keep an overlay alive during short detection gaps (anti-flicker grace period),
@@ -114,11 +114,11 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
         val unmatched = ArrayList<OcrTextBlock>()
         for (block in usable) {
             var bestId: Long? = null
-            var bestScore = config.iouMatchThreshold
+            var bestScore = 0f
             for (track in tracks.values) {
                 if (matched.containsKey(track.id)) continue
-                val score = track.box.iou(block.box)
-                if (score >= bestScore) {
+                val score = matchScore(track, block)
+                if (score > bestScore) {
                     bestScore = score
                     bestId = track.id
                 }
@@ -138,7 +138,8 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                 block.text,
                 config.sameTextSimilarity,
             )
-            val updated = if (sameText) {
+            val partialOfExisting = !sameText && isPartialSubset(existing.sourceText, block.text)
+            val updated = if (sameText || (partialOfExisting && (existing.hasTranslation || existing.observations >= config.stabilityObservations))) {
                 duplicatesSkipped++
                 existing.copy(
                     box = stableBox(existing.box, block.box),
@@ -254,6 +255,38 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
     }
 
     /**
+     * Scores how likely [block] represents the same screen region as [track].
+     * Combines IoU with containment (intersection / minArea) and text similarity so a paragraph
+     * whose bounding box grows/shrinks by a line or shifts slightly keeps its identity.
+     */
+    private fun matchScore(track: TrackedRegion, block: OcrTextBlock): Float {
+        val iou = track.box.iou(block.box)
+        if (iou >= config.iouMatchThreshold) {
+            val textBonus = if (TextNormalizer.isPracticallySame(track.sourceText, block.text, config.sameTextSimilarity)) 0.25f else 0f
+            return iou + textBonus
+        }
+        val intersection = track.box.intersect(block.box) ?: return 0f
+        val minArea = minOf(track.box.area, block.box.area).coerceAtLeast(1L).toFloat()
+        val containment = intersection.area.toFloat() / minArea
+        if (containment >= 0.75f) return containment * 0.5f
+        val sameOrSubset = TextNormalizer.isPracticallySame(track.sourceText, block.text, config.sameTextSimilarity) ||
+            isPartialSubset(track.sourceText, block.text) ||
+            isPartialSubset(block.text, track.sourceText)
+        if (sameOrSubset && (containment >= 0.45f || iou >= 0.08f)) {
+            return maxOf(iou, containment * 0.5f) + 0.2f
+        }
+        return 0f
+    }
+
+    private fun isPartialSubset(longer: String, shorter: String): Boolean {
+        val longerCompact = TextNormalizer.compact(longer)
+        val shorterCompact = TextNormalizer.compact(shorter)
+        if (longerCompact.length < 16 || shorterCompact.length < 4) return false
+        if (shorterCompact.length >= longerCompact.length) return false
+        return longerCompact.contains(shorterCompact)
+    }
+
+    /**
      * Keeps the geometry of a region calm.
      *
      * OCR is not pixel-stable: the same line moves a few pixels and changes height a little on
@@ -264,10 +297,20 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
      *  - only a real move (new line of dialogue) replaces the box.
      */
     private fun stableBox(current: Box, measured: Box): Box {
-        // Zooming the page changes the text size, not just its position: accept that immediately.
-        val zoomed = current.height > 0 &&
-            (measured.height.toFloat() / current.height.toFloat() > ZOOM_RATIO ||
-                current.height.toFloat() / measured.height.coerceAtLeast(1).toFloat() > ZOOM_RATIO)
+        // Zooming the page changes both width and height, or height dramatically: accept immediately.
+        val heightRatio = if (current.height > 0 && measured.height > 0) {
+            maxOf(
+                measured.height.toFloat() / current.height.toFloat(),
+                current.height.toFloat() / measured.height.toFloat(),
+            )
+        } else 1f
+        val widthRatio = if (current.width > 0 && measured.width > 0) {
+            maxOf(
+                measured.width.toFloat() / current.width.toFloat(),
+                current.width.toFloat() / measured.width.toFloat(),
+            )
+        } else 1f
+        val zoomed = (heightRatio > ZOOM_RATIO && widthRatio >= 1.1f) || heightRatio > 1.8f
         if (zoomed) return measured
         val toleranceY = maxOf(MIN_JITTER_PX, current.height / 3)
         val toleranceX = maxOf(MIN_JITTER_PX, current.width / 10)

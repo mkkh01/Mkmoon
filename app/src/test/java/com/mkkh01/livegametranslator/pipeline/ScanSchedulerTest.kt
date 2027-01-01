@@ -62,4 +62,22 @@ class ScanSchedulerTest {
         scheduler.requestFullScan()
         assertTrue(scheduler.decide(nowMs = 200, changedRegions = 0).fullScreen)
     }
+
+    @Test
+    fun `static screen backs off full scans after initial confirmation while changed regions trigger immediately`() {
+        val scheduler = ScanScheduler(fullScanIntervalMs = 900, maxStaticFullScanIntervalMs = 5_000)
+        // Initial read + 900ms confirmation
+        assertTrue(scheduler.decide(nowMs = 0, changedRegions = 0).fullScreen)
+        assertTrue(scheduler.decide(nowMs = 900, changedRegions = 0).fullScreen)
+
+        // Now backed off (> 900ms): at 1800ms (900ms elapsed) it should skip
+        assertFalse(scheduler.decide(nowMs = 1_800, changedRegions = 0).runOcr)
+        // At 2700ms (1800ms elapsed) it runs the backed-off full scan
+        assertTrue(scheduler.decide(nowMs = 2_700, changedRegions = 0).fullScreen)
+
+        // Sudden game dialogue change triggers region OCR immediately
+        val gamePlan = scheduler.decide(nowMs = 2_750, changedRegions = 1)
+        assertTrue(gamePlan.runOcr)
+        assertFalse(gamePlan.fullScreen)
+    }
 }
