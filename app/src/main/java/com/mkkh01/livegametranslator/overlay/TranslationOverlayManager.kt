@@ -36,8 +36,10 @@ class TranslationOverlayManager(private val context: Context) {
     private var controlView: FloatingControlView? = null
     private var controlParams: WindowManager.LayoutParams? = null
 
+    @Volatile
     private var attached = false
     private var paused = false
+    @Volatile
     private var translationVisible = true
 
     @Volatile
@@ -146,7 +148,6 @@ class TranslationOverlayManager(private val context: Context) {
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_SECURE or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {

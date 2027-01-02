@@ -204,6 +204,8 @@ class AppContainer(private val context: Context) {
             appendLine("scan: ${current.effectiveCaptureScale} capture scale, ${current.effectiveAnalysisFps} fps")
             appendLine("frames captured=${diagnostics.framesCaptured} analyzed=${diagnostics.framesAnalyzed} skipped=${diagnostics.framesSkipped}")
             appendLine("ocr avg=${diagnostics.ocrAverageMs}ms fullScans=${diagnostics.fullScans} scans=${diagnostics.lastScanMode} scenes=${diagnostics.sceneChanges}")
+            appendLine("ocr pipeline raw=${diagnostics.rawOcrResults} confidenceRejected=${diagnostics.ocrRejectedConfidence} filterRejected=${diagnostics.ocrRejectedLanguage} targetLanguage=${diagnostics.ocrRejectedTargetLanguage} accepted=${diagnostics.ocrAccepted} selfCapture=${diagnostics.selfCaptureFiltered}")
+            appendLine("tracks created=${diagnostics.tracksCreated} stable=${diagnostics.tracksStable} overlayBoxes=${diagnostics.overlayBoxesPlaced} sceneCancelled=${diagnostics.translationsCancelledByScene}")
             appendLine("texts=${diagnostics.textsDetected} requests=${diagnostics.translationsRequested} applied=${diagnostics.translationsApplied} failed=${diagnostics.translationFailures} stale=${diagnostics.staleResultsDropped} rendersSkipped=${diagnostics.rendersSkipped}")
             appendLine("pacing=${diagnostics.pacingIntervalMs}ms modelsReady=${diagnostics.modelsReady}")
             appendLine("lastError=${diagnostics.lastError}")

@@ -62,4 +62,24 @@ class DiagnosticsRepositoryTest {
         assertEquals("ALL_ENGINES_FAILED", repo.snapshot.value.lastTranslationError)
         assertEquals(1L, repo.snapshot.value.translationsApplied)
     }
+
+    @Test
+    fun `ocr stages retain separate filter and overlay counters`() {
+        val repo = DiagnosticsRepository(clock = { 0 })
+        repo.onOcrValidation(raw = 4, rejectedConfidence = 1, rejectedLanguage = 1, accepted = 2)
+        repo.onTargetLanguageRejected()
+        repo.onSelfCaptureFiltered(1)
+        repo.onTrackPipeline(created = 2, stable = 1)
+        repo.onBoxesPlaced(1)
+
+        assertEquals(4L, repo.snapshot.value.rawOcrResults)
+        assertEquals(1L, repo.snapshot.value.ocrRejectedConfidence)
+        assertEquals(1L, repo.snapshot.value.ocrRejectedLanguage)
+        assertEquals(1L, repo.snapshot.value.ocrRejectedTargetLanguage)
+        assertEquals(2L, repo.snapshot.value.ocrAccepted)
+        assertEquals(1L, repo.snapshot.value.selfCaptureFiltered)
+        assertEquals(2L, repo.snapshot.value.tracksCreated)
+        assertEquals(1L, repo.snapshot.value.tracksStable)
+        assertEquals(1L, repo.snapshot.value.overlayBoxesPlaced)
+    }
 }

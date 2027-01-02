@@ -27,6 +27,7 @@ data class TrackedRegion(
     val candidateText: String? = null,
     val candidateObservations: Int = 0,
     val candidateConfidence: Float? = null,
+    val missingObservations: Int = 0,
 ) {
     /**
      * True when something can be drawn for this region.
@@ -102,15 +103,18 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
         observations: List<OcrTextBlock>,
         nowMs: Long,
         advanceStability: Boolean = true,
+        protectedTrackIds: Set<Long> = emptySet(),
     ): TrackerUpdate {
         val usable = observations
             .mapNotNull { block ->
                 val text = TextNormalizer.sanitizeForTranslation(block.text)
-                if (!TextNormalizer.isPlausibleLanguageText(text) ||
-                    (block.confidence != null && block.confidence < config.minConfidence) ||
-                    !TextNormalizer.isTranslatable(text, config.minLetters)
-                ) null
-                else block.copy(text = text)
+                if (TextNormalizer.translationRejectionReason(
+                        raw = block.text,
+                        confidence = block.confidence,
+                        minConfidence = config.minConfidence,
+                        minLetters = config.minLetters,
+                    ) != null
+                ) null else block.copy(text = text)
             }
             .sortedByDescending { it.box.area }
 
@@ -150,9 +154,10 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                     lastSeenMs = nowMs,
                     observations = existing.observations + (if (advanceStability) 1 else 0),
                     confidence = block.confidence ?: existing.confidence,
-                    candidateText = null,
-                    candidateObservations = 0,
-                    candidateConfidence = null,
+                    candidateText = if (advanceStability) null else existing.candidateText,
+                    candidateObservations = if (advanceStability) 0 else existing.candidateObservations,
+                    candidateConfidence = if (advanceStability) null else existing.candidateConfidence,
+                    missingObservations = if (advanceStability) 0 else existing.missingObservations,
                 )
             } else if (partialOfExisting && (existing.hasTranslation || existing.observations >= config.stabilityObservations)) {
                 duplicatesSkipped++
@@ -161,8 +166,10 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                     lastSeenMs = nowMs,
                     observations = existing.observations + (if (advanceStability) 1 else 0),
                     confidence = block.confidence ?: existing.confidence,
-                    candidateText = null,
-                    candidateObservations = 0,
+                    candidateText = if (advanceStability) null else existing.candidateText,
+                    candidateObservations = if (advanceStability) 0 else existing.candidateObservations,
+                    candidateConfidence = if (advanceStability) null else existing.candidateConfidence,
+                    missingObservations = if (advanceStability) 0 else existing.missingObservations,
                 )
             } else {
                 if (!advanceStability) {
@@ -193,9 +200,10 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                             nextRetryAtMs = 0L,
                             language = block.detectedLanguage,
                             confidence = block.confidence,
-                            candidateText = null,
-                            candidateObservations = 0,
-                            candidateConfidence = null,
+                            candidateText = if (advanceStability) null else existing.candidateText,
+                            candidateObservations = if (advanceStability) 0 else existing.candidateObservations,
+                            candidateConfidence = if (advanceStability) null else existing.candidateConfidence,
+                            missingObservations = if (advanceStability) 0 else existing.missingObservations,
                         )
                     } else {
                         existing.copy(
@@ -203,6 +211,7 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                             candidateText = block.text,
                             candidateObservations = candidateObservations,
                             candidateConfidence = block.confidence,
+                            missingObservations = 0,
                         )
                     }
                 }
@@ -215,7 +224,17 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (matched.containsKey(entry.key)) continue
-            if (nowMs - entry.value.lastSeenMs > config.disappearGraceMs) {
+            if (entry.key in protectedTrackIds) {
+                entry.setValue(entry.value.copy(lastSeenMs = nowMs))
+                continue
+            }
+            if (!advanceStability) continue
+            val missingCount = entry.value.missingObservations + 1
+            val updated = entry.value.copy(missingObservations = missingCount)
+            entry.setValue(updated)
+            if (missingCount >= CONFIRMED_MISSING_OBSERVATIONS &&
+                nowMs - updated.lastSeenMs > config.disappearGraceMs
+            ) {
                 iterator.remove()
                 removed.add(entry.key)
             }
@@ -235,7 +254,8 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
                 tracks[duplicate.id] = duplicate.copy(
                     box = duplicate.box.union(block.box),
                     lastSeenMs = nowMs,
-                    observations = duplicate.observations + 1,
+                    observations = duplicate.observations + if (advanceStability) 1 else 0,
+                    missingObservations = 0,
                 )
                 continue
             }
@@ -442,5 +462,6 @@ class TextRegionTracker(private val config: TrackerConfig = TrackerConfig()) {
         const val SMOOTHING = 0.4f
         /** A line that becomes 40 % taller/shorter is a zoom change, not OCR noise. */
         const val ZOOM_RATIO = 1.4f
+        const val CONFIRMED_MISSING_OBSERVATIONS = 2
     }
 }

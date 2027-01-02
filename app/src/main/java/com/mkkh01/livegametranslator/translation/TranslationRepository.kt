@@ -32,6 +32,7 @@ class TranslationRepository(
 
     suspend fun translate(request: TranslationRequest): TranslationResult {
         val engine = engineProvider()
+        diagnostics?.log("translation stage=engine-selected id=${engine.id.take(48)}")
         val key = cache.key(request.text, request.sourceLanguage, request.targetLanguage, engine.id)
 
         val cached = cache.get(key)
@@ -88,7 +89,6 @@ class TranslationRepository(
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {
-            diagnostics?.onTranslationFailure(error.message ?: "unknown")
             throw error
         }
     }

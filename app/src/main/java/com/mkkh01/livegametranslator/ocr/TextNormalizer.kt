@@ -13,6 +13,7 @@ object TextNormalizer {
         "ok", "hp", "lv", "xp", "mp", "ap", "sp", "cp", "go", "no", "yes",
         "in", "on", "to", "of", "is", "it", "we", "he", "up", "at", "by",
         "do", "me", "my", "us", "vs", "if", "or", "am", "an", "be",
+        "lvl", "new", "run", "use",
         "لا", "من", "في", "ما", "هو", "هي", "يا", "مع",
     )
     private val labelWithCounter = Regex("^(hp|lv|xp|mp|ap|sp|cp)\\s*[:.]?\\s*\\d{1,5}$")
@@ -54,7 +55,34 @@ object TextNormalizer {
         return cleaned
     }
 
-    /** Rejects OCR fragments that have no stable linguistic shape, including Latin/number noise. */
+    /** A minimal screen-display check, intentionally independent from translation suitability. */
+    fun isDisplayableOcrText(text: String): Boolean {
+        val normalized = normalize(text)
+        return normalized.any { it.isLetterOrDigit() }
+    }
+
+    /**
+     * Returns a short rejection reason so capture diagnostics can distinguish OCR confidence from
+     * linguistic filtering. Missing confidence is not treated as a low score; tracker stability
+     * supplies the second independent check for those observations.
+     */
+    fun translationRejectionReason(
+        raw: String,
+        confidence: Float? = null,
+        minConfidence: Float = 0.48f,
+        minLetters: Int = 2,
+    ): String? {
+        if (confidence != null && (!confidence.isFinite() || confidence !in minConfidence..1f)) {
+            return "confidence"
+        }
+        val cleaned = sanitizeForTranslation(raw)
+        if (!isDisplayableOcrText(cleaned)) return "not_displayable"
+        if (!isPlausibleLanguageText(cleaned)) return "linguistic_shape"
+        if (!isTranslatable(cleaned, minLetters)) return "not_translatable"
+        return null
+    }
+
+    /** Rejects symbol/digit noise without relying on English vowel patterns or dictionaries. */
     fun isPlausibleLanguageText(text: String): Boolean {
         val normalized = normalize(text)
         if (normalized.isEmpty()) return false
@@ -69,31 +97,11 @@ object TextNormalizer {
 
         val words = letterWords.findAll(normalized).map { it.value }.toList()
         if (words.isEmpty()) return false
-        val hasLinguisticWord = words.any { word ->
-            word.length >= 2 &&
-                (labelWithCounter.matches(word.lowercase()) ||
-                    word.length >= 3 ||
-                    usefulShortLabels.contains(word.lowercase()))
-        }
-        if (!hasLinguisticWord) return false
-        val vowelOrLongWord = words.any { it.length >= 4 } ||
-            words.any { usefulShortLabels.contains(it.lowercase()) } ||
-            normalized.count { it.isLetter() } >= 8
-        if (!vowelOrLongWord) return false
-
-        val latinWords = words.filter { word ->
-            word.all { it in 'A'..'Z' || it in 'a'..'z' }
-        }
-        if (latinWords.isNotEmpty()) {
-            val suspicious = latinWords.count { word ->
-                val lower = word.lowercase()
-                val hasVowel = lower.any { it in "aeiouy" }
-                val isAcronym = word.length <= 5 && word == word.uppercase()
-                word.length >= 4 && !hasVowel && !isAcronym
-            }
-            if (suspicious * 2 >= latinWords.size.coerceAtLeast(1)) return false
-        }
-        return true
+        if (normalized.lowercase() in usefulShortLabels || labelWithCounter.matches(normalized.lowercase())) return true
+        if (words.any { it.length >= 2 }) return true
+        // Single-character fragments are accepted only as part of a multi-token label with
+        // enough alphabetic content; repeated captures then provide independent confirmation.
+        return words.size >= 2 && letters >= 4
     }
 
     /** Comparison key: lowercase, letters and digits only. */

@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.UUID
 
 /**
@@ -88,6 +89,7 @@ class TranslationPipeline(
     private val changeDetector = ChangeDetector()
     private val sceneDetector = SceneChangeDetector()
     private val observationCache = ObservationCache()
+    private val regionCooldown = RegionScanCooldown()
     private val frames = Channel<FrameSnapshot>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val translationSemaphore = Semaphore(MAX_CONCURRENT_TRANSLATIONS)
     private val gameModeSemaphore = Semaphore(1)
@@ -101,6 +103,7 @@ class TranslationPipeline(
 
     /** Guarantees a single OCR pass at a time: a busy game must not pile up work (1.0.5 crash fix). */
     private val ocrBusy = AtomicBoolean(false)
+    private val translationJobsInFlight = AtomicInteger(0)
 
     /** Cached OCR->language mapping; language identification on 40 blocks per frame is wasteful. */
     private val languageCache = HashMap<String, String>()
@@ -140,6 +143,7 @@ class TranslationPipeline(
         sceneDetector.reset()
         changeDetector.reset()
         observationCache.clear()
+        regionCooldown.clear()
         scanScheduler.reset()
         overlayManager.clearTranslations()
     }
@@ -165,6 +169,7 @@ class TranslationPipeline(
         }
         tracker.clear()
         observationCache.clear()
+        regionCooldown.clear()
         stableTranslations.clear()
         overlayManager.clearTranslations()
     }
@@ -196,8 +201,10 @@ class TranslationPipeline(
         val current = settings.value
         sessionScope.launch(Dispatchers.IO) {
             var failure: String? = null
+            var prepared = false
             try {
                 translationRepository.prepare(current.sourceLanguage, current.targetLanguage)
+                prepared = true
                 val warmUpSource = if (current.sourceLanguage == Languages.AUTO) "en" else current.sourceLanguage
                 if (!sameLanguage(warmUpSource, current.targetLanguage)) {
                     try {
@@ -225,7 +232,7 @@ class TranslationPipeline(
                 // app silently showing nothing.
                 if (sessionJob.isActive) {
                     modelsReady = true
-                    diagnostics.onModelsReady()
+                    diagnostics.onModelsReady(prepared)
                     if (failure != null) {
                         diagnostics.onTranslationFailure(failure ?: "MODEL_PREPARE_FAILED")
                     }
@@ -297,7 +304,7 @@ class TranslationPipeline(
         val newScene = sceneDetector.isNewScene(luma)
         SystemLog.i(SystemLog.TAG_SCENE, "scan regions=${regions.size} scene=$newScene")
         if (newScene) {
-            startNewSceneScope()
+            startNewSceneScope(sceneChange = true)
             lastRenderSignature = ""
             SystemLog.i(SystemLog.TAG_SCENE, "new scene: clearing translations and re-reading the screen")
             diagnostics.onSceneChange()
@@ -308,11 +315,17 @@ class TranslationPipeline(
             changeDetector.requestFullFrame()
         }
 
+        val nowForScan = System.currentTimeMillis()
+        val eligibleRegions = if (currentSettings.gameMode) {
+            regionCooldown.eligible(regions, nowForScan).sortedBy { it.area }
+        } else {
+            regions
+        }
         val plan = if (ocrBusy.get()) {
             // A pass is still running: do not advance the scheduler, just reuse the last result.
             ScanPlan(runOcr = false, fullScreen = false)
         } else {
-            scanScheduler.decide(System.currentTimeMillis(), regions.size)
+            scanScheduler.decide(nowForScan, eligibleRegions.size)
         }
         // If a previous pass is still running (slow device, busy game) skip this one instead of
         // queueing another: overlapping ML Kit calls were the main source of memory pressure and
@@ -321,15 +334,16 @@ class TranslationPipeline(
         var scanResult: OcrScanResult? = null
         if (runOcr) {
             val ocrStarted = System.currentTimeMillis()
-            val scannedRegions = if (plan.fullScreen) emptyList() else RegionMerger.merge(regions, maxGapPx = 16)
+            val scannedRegions = if (plan.fullScreen) emptyList() else RegionMerger.merge(eligibleRegions, maxGapPx = 16)
             val recognized = try {
-                if (plan.fullScreen) {
+                val raw = if (plan.fullScreen) {
                     diagnostics.onFullScan()
                     ocrEngine.recognize(bitmap, null)
                 } else {
                     diagnostics.onRegionScan()
                     ocrEngine.recognizeRegions(bitmap, scannedRegions)
                 }
+                validateOcrBlocks(raw)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Throwable) {
@@ -351,11 +365,8 @@ class TranslationPipeline(
                 diagnostics.onTextsDetected(recognized.size)
                 diagnostics.onOcrPreview(recognized.first().text)
             }
-            if (plan.fullScreen || plan.runOcr) {
-                scanScheduler.reportRegionScan(
-                    System.currentTimeMillis(),
-                    if (plan.fullScreen) recognized.size else recognized.count { it.text.isNotBlank() },
-                )
+            if (currentSettings.gameMode && plan.runOcr && !plan.fullScreen && scannedRegions.isNotEmpty()) {
+                regionCooldown.report(scannedRegions, recognized, System.currentTimeMillis())
             }
             if (scanResult == null) {
                 scanResult = if (plan.fullScreen) {
@@ -364,24 +375,48 @@ class TranslationPipeline(
                     OcrScanResult.PartialSuccess(scannedRegions, recognized)
                 }
             }
+            if (plan.fullScreen && scanResult is OcrScanResult.FullSuccess) {
+                regionCooldown.clear()
+            }
         }
 
         val observations = scanResult?.let(observationCache::apply) ?: observationCache.snapshot()
+        val visibleTracks = tracker.snapshot().filter {
+            it.isTranslationUpToDate && !it.translatedText.isNullOrBlank()
+        }
+        val selfCapture = SelfCaptureFilter.filter(
+            blocks = observations,
+            displayedLabels = displayedLabels(currentSettings),
+            mapping = screenMapping(),
+            sourceTexts = visibleTracks.associate { it.id to it.sourceText },
+        )
+        if (selfCapture.excludedCount > 0) {
+            diagnostics.onSelfCaptureFiltered(selfCapture.excludedCount)
+            diagnostics.log("OCR self-capture excluded=${selfCapture.excludedCount} confirmedBy=renderedText+screenRect")
+        }
 
-        val grouped = ParagraphMerger.merge(observations, gameMode = currentSettings.gameMode)
+        val grouped = ParagraphMerger.merge(selfCapture.blocks, gameMode = currentSettings.gameMode)
         val prioritized = grouped
             .sortedWith(
                 compareByDescending<OcrTextBlock> { it.confidence ?: 0.5f }
                     .thenByDescending { it.box.area },
             )
             .take(MAX_TRACKED_BLOCKS)
-        val resolved = filterSelfCapturedTranslations(
-            resolveLanguages(prioritized, currentSettings),
-        )
+        val resolved = resolveLanguages(prioritized, currentSettings)
         val now = System.currentTimeMillis()
         val confirmedOcr = scanResult is OcrScanResult.FullSuccess ||
             scanResult is OcrScanResult.PartialSuccess
-        val update = tracker.update(resolved, now, advanceStability = confirmedOcr)
+        val trackIdsBeforeUpdate = tracker.snapshot().mapTo(HashSet()) { it.id }
+        val update = tracker.update(
+            resolved,
+            now,
+            advanceStability = confirmedOcr,
+            protectedTrackIds = selfCapture.protectedTrackIds,
+        )
+        diagnostics.onTrackPipeline(
+            created = update.active.count { it.id !in trackIdsBeforeUpdate },
+            stable = update.translatable.size,
+        )
         if (update.staleTranslationsDropped > 0) {
             diagnostics.onStaleDropped(update.staleTranslationsDropped)
         }
@@ -394,6 +429,7 @@ class TranslationPipeline(
         if (!modelsReady) return
 
         for (track in update.translatable) {
+            diagnostics.log("pipeline stage=translation-ready track=${track.id} revision=${track.revision}")
             requestTranslation(track, settings.value)
         }
     }
@@ -408,33 +444,27 @@ class TranslationPipeline(
         gameModeActive = gameMode
         changeDetector.setGameMode(gameMode)
         loadGovernor.setGameMode(gameMode)
-        scanScheduler.setGameMode(gameMode)
         scanScheduler.updateInterval(if (gameMode) GAME_MODE_SCAN_INTERVAL_MS else ScanScheduler.DEFAULT_FULL_SCAN_INTERVAL_MS)
         scanScheduler.requestFullScan()
     }
 
-    private fun filterSelfCapturedTranslations(
-        blocks: List<OcrTextBlock>,
-    ): List<OcrTextBlock> {
-        val protectedTracks = tracker.snapshot().filter {
-            it.isTranslationUpToDate && !it.translatedText.isNullOrBlank()
+    private fun screenMapping(): ScreenMapping {
+        val (screenWidth, screenHeight) = overlayManager.screenSize()
+        return ScreenMapping(lastFrameWidth, lastFrameHeight, screenWidth, screenHeight)
+    }
+
+    private fun displayedLabels(currentSettings: TranslatorSettings): List<com.mkkh01.livegametranslator.overlay.PlacedLabel> {
+        if (!currentSettings.showOverlay || !overlayManager.isTranslationVisible() || !overlayManager.isAttached()) {
+            return emptyList()
         }
-        if (protectedTracks.isEmpty()) return blocks
-        return blocks.filter { block ->
-            protectedTracks.none { track ->
-                val overlaps = track.box.intersect(block.box)?.area?.let { intersectionArea ->
-                    val smallest = minOf(track.box.area, block.box.area).coerceAtLeast(1L)
-                    intersectionArea.toFloat() / smallest.toFloat() >= 0.35f
-                } == true
-                if (!overlaps) false
-                else {
-                    val translated = track.translatedText.orEmpty()
-                    val source = track.sourceText
-                    TextNormalizer.isPracticallySame(translated, block.text, 0.82f) ||
-                        TextNormalizer.isPracticallySame(source, block.text, 0.97f)
-                }
-            }
-        }
+        if (lastFrameWidth <= 0 || lastFrameHeight <= 0) return emptyList()
+        val visible = tracker.snapshot().filter { it.isTranslationUpToDate && !it.translatedText.isNullOrBlank() }
+        if (visible.isEmpty()) return emptyList()
+        return OverlayPositionMapper.place(
+            labels = visible.map { LabelRequest(it.id, it.translatedText.orEmpty(), it.box) },
+            mapping = screenMapping(),
+            config = OverlayLayoutConfig(positionMode = currentSettings.positionMode),
+        )
     }
 
     private suspend fun resolveLanguages(
@@ -464,10 +494,46 @@ class TranslationPipeline(
                     detected
                 }
             }
-            if (sameLanguage(language, target)) continue
+            if (sameLanguage(language, target)) {
+                diagnostics.onTargetLanguageRejected()
+                diagnostics.log("OCR stage=language-rejected len=${block.text.length} hash=${block.text.hashCode()}")
+                continue
+            }
             resolved.add(block.copy(detectedLanguage = language))
         }
         return resolved
+    }
+
+    private fun validateOcrBlocks(blocks: List<OcrTextBlock>): List<OcrTextBlock> {
+        var confidenceRejected = 0
+        var languageRejected = 0
+        val accepted = ArrayList<OcrTextBlock>(blocks.size)
+        for (block in blocks) {
+            val reason = TextNormalizer.translationRejectionReason(
+                raw = block.text,
+                confidence = block.confidence,
+                minLetters = 2,
+            )
+            if (reason == null) {
+                accepted.add(block.copy(text = TextNormalizer.sanitizeForTranslation(block.text)))
+            } else {
+                if (reason == "confidence") confidenceRejected++ else languageRejected++
+                diagnostics.log(
+                    "OCR stage=rejected reason=$reason len=${block.text.length} hash=${block.text.hashCode()} conf=${block.confidence}",
+                )
+            }
+        }
+        diagnostics.onOcrValidation(
+            raw = blocks.size,
+            rejectedConfidence = confidenceRejected,
+            rejectedLanguage = languageRejected,
+            accepted = accepted.size,
+        )
+        diagnostics.log(
+            "OCR stage=validation raw=${blocks.size} confidenceRejected=$confidenceRejected " +
+                "filterRejected=$languageRejected accepted=${accepted.size}",
+        )
+        return accepted
     }
 
     private fun sameLanguage(a: String?, b: String?): Boolean {
@@ -494,6 +560,7 @@ class TranslationPipeline(
         val stableKey = stableTranslationKey(sourceLanguage, currentSettings.targetLanguage, track.sourceText)
         val reused = synchronized(stableTranslations) { stableTranslations[stableKey] }
         if (reused != null) {
+            diagnostics.log("translation stage=cache-hit track=${track.id} revision=${track.revision}")
             tracker.markRequested(track.id, track.revision)
             if (tracker.applyTranslation(
                     track.id,
@@ -509,7 +576,11 @@ class TranslationPipeline(
         }
         tracker.markRequested(track.id, track.revision)
         diagnostics.onTranslationRequested()
-        translationScope.launch(Dispatchers.IO) {
+        diagnostics.log(
+            "translation stage=requested track=${track.id} revision=${track.revision} source=$sourceLanguage target=${currentSettings.targetLanguage}",
+        )
+        translationJobsInFlight.incrementAndGet()
+        val translationJob = translationScope.launch(Dispatchers.IO) {
             val semaphore = if (currentSettings.gameMode) gameModeSemaphore else translationSemaphore
             semaphore.withPermit {
                 val startedAt = System.currentTimeMillis()
@@ -581,6 +652,7 @@ class TranslationPipeline(
                 }
             }
         }
+        translationJob.invokeOnCompletion { translationJobsInFlight.decrementAndGet() }
     }
 
     /**
@@ -605,10 +677,14 @@ class TranslationPipeline(
         }
         lastRenderAtMs = now
         if (visible.isEmpty()) {
+            diagnostics.onBoxesPlaced(0)
             overlayManager.render(emptyList(), currentSettings)
             return
         }
-        if (lastFrameWidth <= 0 || lastFrameHeight <= 0) return
+        if (lastFrameWidth <= 0 || lastFrameHeight <= 0) {
+            diagnostics.onBoxesPlaced(0)
+            return
+        }
         val (screenWidth, screenHeight) = overlayManager.screenSize()
         val mapping = ScreenMapping(
             captureWidth = lastFrameWidth,
@@ -621,6 +697,7 @@ class TranslationPipeline(
             mapping = mapping,
             config = OverlayLayoutConfig(positionMode = currentSettings.positionMode),
         )
+        diagnostics.onBoxesPlaced(placed.size)
         overlayManager.render(placed, currentSettings)
     }
 
@@ -645,7 +722,8 @@ class TranslationPipeline(
     }
 
     @Synchronized
-    private fun startNewSceneScope() {
+    private fun startNewSceneScope(sceneChange: Boolean = false) {
+        if (sceneChange) diagnostics.onSceneTranslationsCancelled(translationJobsInFlight.get())
         sceneJob.cancel()
         sceneJob = SupervisorJob(sessionJob)
         translationScope = CoroutineScope(sceneJob + Dispatchers.Default)

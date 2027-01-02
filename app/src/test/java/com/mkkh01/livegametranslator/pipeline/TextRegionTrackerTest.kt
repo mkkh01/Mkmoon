@@ -302,4 +302,61 @@ class TextRegionTrackerTest {
         assertEquals(1, confirmed.changedTexts)
         assertEquals("Choose a weapon", confirmed.active.first().sourceText)
     }
+
+    @Test
+    fun `cached observations do not count as missing OCR passes`() {
+        val tracker = TextRegionTracker(TrackerConfig(disappearGraceMs = 1_500))
+        val initial = block("Dialogue stays visible")
+        tracker.update(listOf(initial), nowMs = 1_000)
+        tracker.update(listOf(initial), nowMs = 1_100)
+
+        val cachedGap = tracker.update(emptyList(), nowMs = 4_000, advanceStability = false)
+        assertEquals(1, cachedGap.active.size)
+        assertEquals(0, cachedGap.active.single().missingObservations)
+
+        val firstIndependentMiss = tracker.update(emptyList(), nowMs = 4_100, advanceStability = true)
+        assertEquals(1, firstIndependentMiss.active.size)
+        assertEquals(1, firstIndependentMiss.active.single().missingObservations)
+        val secondIndependentMiss = tracker.update(emptyList(), nowMs = 6_100, advanceStability = true)
+        assertTrue(secondIndependentMiss.active.isEmpty())
+        assertEquals(1, secondIndependentMiss.removedIds.size)
+    }
+
+    @Test
+    fun `same source read every two seconds retains its track and translation`() {
+        val tracker = TextRegionTracker(TrackerConfig(disappearGraceMs = 1_500))
+        val source = block("Open the gate now")
+        tracker.update(listOf(source), nowMs = 1_000)
+        val stable = tracker.update(listOf(source), nowMs = 1_200)
+        val track = stable.translatable.single()
+        tracker.markRequested(track.id, track.revision)
+        tracker.applyTranslation(track.id, track.revision, "افتح البوابة الآن")
+
+        repeat(4) { index ->
+            val update = tracker.update(listOf(source), nowMs = 3_200L + index * 2_000)
+            assertEquals(1, update.active.size)
+            assertEquals(track.id, update.active.single().id)
+            assertEquals("افتح البوابة الآن", update.active.single().translatedText)
+        }
+    }
+
+    @Test
+    fun `cached old source does not erase a candidate or confirm its own observation`() {
+        val tracker = TextRegionTracker()
+        tracker.update(listOf(block("The guard is waiting")), nowMs = 1_000)
+        tracker.update(listOf(block("The guard is waiting")), nowMs = 1_200)
+        tracker.update(listOf(block("Find the hidden passage")), nowMs = 1_400)
+        val cachedOld = tracker.update(
+            listOf(block("The guard is waiting")),
+            nowMs = 1_500,
+            advanceStability = false,
+        )
+        assertEquals(1L, cachedOld.active.single().revision)
+        assertEquals("Find the hidden passage", cachedOld.active.single().candidateText)
+        assertEquals(1, cachedOld.active.single().candidateObservations)
+
+        val confirmed = tracker.update(listOf(block("Find the hidden passage")), nowMs = 1_700)
+        assertEquals(2L, confirmed.active.single().revision)
+        assertEquals("Find the hidden passage", confirmed.active.single().sourceText)
+    }
 }

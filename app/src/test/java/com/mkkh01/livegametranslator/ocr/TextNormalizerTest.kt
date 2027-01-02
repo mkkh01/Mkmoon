@@ -84,4 +84,18 @@ class TextNormalizerTest {
         assertTrue(TextNormalizer.isPlausibleLanguageText("Level 12"))
         assertTrue(TextNormalizer.isPlausibleLanguageText("HP 99"))
     }
+
+    @Test
+    fun `valid short game words and names pass without confidence`() {
+        listOf("New", "Run", "Use", "LVL", "Riven", "Zxq").forEach { text ->
+            assertTrue("$text should be accepted as a translation candidate", TextNormalizer.isPlausibleLanguageText(text))
+            assertEquals(null, TextNormalizer.translationRejectionReason(text, confidence = null))
+        }
+    }
+
+    @Test
+    fun `low confidence is rejected but missing confidence is not`() {
+        assertEquals("confidence", TextNormalizer.translationRejectionReason("Start", confidence = 0.2f))
+        assertEquals(null, TextNormalizer.translationRejectionReason("Start", confidence = null))
+    }
 }

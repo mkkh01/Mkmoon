@@ -34,22 +34,6 @@ class ScanScheduler(
     private var lastFullScanAtMs = Long.MIN_VALUE
     private var regionScansSinceFullScan = 0
     private var consecutiveStaticFullScans = 0
-    private var regionCooldownUntilMs = 0L
-    private var gameMode = false
-
-    fun setGameMode(enabled: Boolean) {
-        gameMode = enabled
-        if (enabled) regionCooldownUntilMs = 0L
-    }
-
-    fun reportRegionScan(nowMs: Long, recognizedTextCount: Int) {
-        regionCooldownUntilMs = if (gameMode && recognizedTextCount == 0) {
-            nowMs + REGION_COOLDOWN_MS
-        } else {
-            0L
-        }
-    }
-
     /** Game mode stretches the whole-screen pass; a PDF keeps the fast default. */
     fun updateInterval(intervalMs: Long) {
         fullScanIntervalMs = intervalMs.coerceAtLeast(300L)
@@ -66,16 +50,6 @@ class ScanScheduler(
      * @param changedRegions how many regions the change detector reported for this frame.
      */
     fun decide(nowMs: Long, changedRegions: Int): ScanPlan {
-        if (gameMode && changedRegions > 0 && nowMs < regionCooldownUntilMs) {
-            val fullDue = lastFullScanAtMs == Long.MIN_VALUE ||
-                nowMs - lastFullScanAtMs >= fullScanIntervalMs
-            if (fullDue) {
-                lastFullScanAtMs = nowMs
-                regionScansSinceFullScan = 0
-                return ScanPlan(runOcr = true, fullScreen = true)
-            }
-            return ScanPlan(runOcr = false, fullScreen = false)
-        }
         if (changedRegions > 0) {
             consecutiveStaticFullScans = 0
         }
@@ -116,6 +90,5 @@ class ScanScheduler(
     companion object {
         const val DEFAULT_FULL_SCAN_INTERVAL_MS = 900L
         const val DEFAULT_MAX_STATIC_FULL_SCAN_INTERVAL_MS = 5_000L
-        private const val REGION_COOLDOWN_MS = 1_500L
     }
 }

@@ -15,6 +15,16 @@ data class DiagnosticsSnapshot(
     val framesSkipped: Long = 0,
     val changedRegions: Long = 0,
     val textsDetected: Long = 0,
+    val rawOcrResults: Long = 0,
+    val ocrRejectedConfidence: Long = 0,
+    val ocrRejectedLanguage: Long = 0,
+    val ocrRejectedTargetLanguage: Long = 0,
+    val ocrAccepted: Long = 0,
+    val selfCaptureFiltered: Long = 0,
+    val tracksCreated: Long = 0,
+    val tracksStable: Long = 0,
+    val overlayBoxesPlaced: Long = 0,
+    val translationsCancelledByScene: Long = 0,
     val ocrAverageMs: Long = 0,
     val ocrSamples: Long = 0,
     val translationAverageMs: Long = 0,
@@ -107,6 +117,45 @@ class DiagnosticsRepository(
         _snapshot.update { it.copy(textsDetected = it.textsDetected + count) }
     }
 
+    fun onOcrValidation(raw: Int, rejectedConfidence: Int, rejectedLanguage: Int, accepted: Int) {
+        _snapshot.update {
+            it.copy(
+                rawOcrResults = it.rawOcrResults + raw,
+                ocrRejectedConfidence = it.ocrRejectedConfidence + rejectedConfidence,
+                ocrRejectedLanguage = it.ocrRejectedLanguage + rejectedLanguage,
+                ocrAccepted = it.ocrAccepted + accepted,
+            )
+        }
+    }
+
+    fun onTargetLanguageRejected(count: Int = 1) {
+        _snapshot.update { it.copy(ocrRejectedTargetLanguage = it.ocrRejectedTargetLanguage + count) }
+    }
+
+    fun onSelfCaptureFiltered(count: Int) {
+        _snapshot.update { it.copy(selfCaptureFiltered = it.selfCaptureFiltered + count) }
+    }
+
+    fun onTrackPipeline(created: Int, stable: Int) {
+        _snapshot.update {
+            it.copy(
+                tracksCreated = it.tracksCreated + created,
+                tracksStable = it.tracksStable + stable,
+            )
+        }
+    }
+
+    fun onBoxesPlaced(count: Int) {
+        _snapshot.update { it.copy(overlayBoxesPlaced = it.overlayBoxesPlaced + count) }
+    }
+
+    fun onSceneTranslationsCancelled(count: Int) {
+        if (count <= 0) return
+        _snapshot.update {
+            it.copy(translationsCancelledByScene = it.translationsCancelledByScene + count)
+        }
+    }
+
     fun onOcrTime(ms: Long) {
         _snapshot.update {
             val samples = it.ocrSamples + 1
@@ -160,8 +209,8 @@ class DiagnosticsRepository(
         _snapshot.update { it.copy(lastScanMode = "REGION") }
     }
 
-    fun onModelsReady() {
-        _snapshot.update { it.copy(modelsReady = true) }
+    fun onModelsReady(ready: Boolean = true) {
+        _snapshot.update { it.copy(modelsReady = ready) }
     }
 
     fun onTranslationRequested() {

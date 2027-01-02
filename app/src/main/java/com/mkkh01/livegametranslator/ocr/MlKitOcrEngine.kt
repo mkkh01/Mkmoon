@@ -91,10 +91,6 @@ class MlKitOcrEngine(
                     val rect = block.boundingBox ?: return@mapNotNull null
                     val text = TextNormalizer.normalize(block.text)
                     if (text.isEmpty()) return@mapNotNull null
-                    val sanitized = TextNormalizer.sanitizeForTranslation(text)
-                    if (!TextNormalizer.isPlausibleLanguageText(sanitized) ||
-                        !TextNormalizer.isTranslatable(sanitized)
-                    ) return@mapNotNull null
                     val lines = block.lines.mapNotNull { line ->
                         val lineRect = line.boundingBox ?: return@mapNotNull null
                         OcrLine(
@@ -114,7 +110,7 @@ class MlKitOcrEngine(
                         ?.average()
                         ?.toFloat()
                     OcrTextBlock(
-                        text = sanitized,
+                        text = text,
                         box = toSourceBox(
                             rect.left, rect.top, rect.right, rect.bottom,
                             scaleX, scaleY, offsetX, offsetY, image,
