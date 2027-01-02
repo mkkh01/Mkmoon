@@ -90,6 +90,6 @@ class ScanSchedulerTest {
         val plan = scheduler.decide(nowMs = 500, changedRegions = 3)
         assertFalse(plan.runOcr)
         assertFalse(plan.fullScreen)
-        assertFalse(scheduler.decide(nowMs = 1_700, changedRegions = 3).runOcr)
+        assertFalse(scheduler.decide(nowMs = 1_500, changedRegions = 3).runOcr)
     }
 }

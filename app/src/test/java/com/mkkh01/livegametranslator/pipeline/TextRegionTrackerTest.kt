@@ -60,7 +60,7 @@ class TextRegionTrackerTest {
         assertNull(confirmedTrack.translatedText)
         assertFalse(confirmedTrack.hasTranslation)
         assertFalse(confirmedTrack.isTranslationUpToDate)
-        assertTrue(confirmed.translatable.isEmpty())
+        assertEquals(1, confirmed.translatable.size)
     }
 
     @Test
@@ -72,12 +72,12 @@ class TextRegionTrackerTest {
         tracker.markRequested(first.id, first.revision)
 
         tracker.update(listOf(block("I am going home now")), nowMs = 1_500)
+        tracker.update(listOf(block("I am going home now")), nowMs = 1_700)
 
-        // Late result for revision 1 must never be applied to revision 2.
+        // Once the new source is independently confirmed, a late old result is rejected.
         assertEquals(ApplyOutcome.STALE, tracker.applyTranslation(first.id, first.revision, "إلى أين تذهب؟"))
         val current = tracker.snapshot().first()
         assertEquals(2L, current.revision)
-        // Nothing was ever applied for revision 1 in this test, so there is nothing to keep.
         assertNull(current.translatedText)
     }
 

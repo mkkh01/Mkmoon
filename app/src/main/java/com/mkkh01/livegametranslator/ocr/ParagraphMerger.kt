@@ -74,20 +74,15 @@ object ParagraphMerger {
     ): List<OcrTextBlock> {
         if (blocks.size <= 1) return blocks
         if (gameMode) {
-            val separated = blocks.filter { it.text.isNotBlank() }.map { block ->
-                val text = block.text.trim()
-                val isHudCounter = text.length <= 12 &&
-                    (text.matches(Regex("""(?i)^(hp|lv|xp|mp|ap|sp|cp)\s*[:.]?\s*\d.*$""")) ||
-                        text.all { it.isDigit() || it in " ,./:×%" })
-                if (isHudCounter) block else block
-            }
-            return separated
+            val ordered = blocks.filter { it.text.isNotBlank() }
                 .sortedWith(compareBy({ it.box.top }, { it.box.left }))
-                .flatMap { block ->
-                    val highLines = block.lines.filter { it.text.isNotBlank() }
-                    if (highLines.size <= 1) listOf(block)
-                    else mergeGameDialogLines(highLines, block)
+            if (ordered.isEmpty()) return emptyList()
+            val lines = ordered.flatMap { block ->
+                block.lines.filter { it.text.isNotBlank() }.ifEmpty {
+                    listOf(OcrLine(block.text, block.box, block.confidence))
                 }
+            }
+            return mergeGameDialogLines(lines, ordered.first())
         }
         val sorted = blocks.sortedWith(compareBy({ it.box.top }, { it.box.left }))
         val openParagraphs = ArrayList<OpenParagraph>()
