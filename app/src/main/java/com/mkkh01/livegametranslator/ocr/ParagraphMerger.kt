@@ -258,7 +258,8 @@ object ParagraphMerger {
             val previous = currentLines.lastOrNull()
             val lineHeight = maxOf(line.box.height, previous?.box?.height ?: line.box.height, 1)
             val gap = if (previous == null) 0 else line.box.top - previous.box.bottom
-            val overlap = if (currentBox == null) 0f else horizontalOverlapRatio(currentBox, line.box)
+            val existingBox = currentBox
+            val overlap = existingBox?.let { horizontalOverlapRatio(it, line.box) } ?: 0f
             val heightRatio = if (previous == null) 1f else
                 maxOf(previous.box.height, line.box.height).toFloat() /
                     minOf(previous.box.height, line.box.height).coerceAtLeast(1).toFloat()
