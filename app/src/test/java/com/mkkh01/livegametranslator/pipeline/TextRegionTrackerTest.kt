@@ -99,7 +99,11 @@ class TextRegionTrackerTest {
     fun `disappeared text is removed after the grace period`() {
         val tracker = TextRegionTracker()
         tracker.update(listOf(block("Where are you going?")), nowMs = 1_000)
-        val removed = tracker.update(emptyList(), nowMs = 3_000)
+        val oneMiss = tracker.update(emptyList(), nowMs = 3_000)
+        assertEquals(1, oneMiss.active.size)
+        assertTrue(oneMiss.removedIds.isEmpty())
+
+        val removed = tracker.update(emptyList(), nowMs = 5_000)
 
         assertTrue(removed.active.isEmpty())
         assertEquals(1, removed.removedIds.size)
